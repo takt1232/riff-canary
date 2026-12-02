@@ -8,8 +8,13 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const DEFAULT_BARS = 8;
-  const PRESETS = ['auto', 'fade', 'rise', 'blend'];
+  const DEFAULT_BARS = 4;
+  const BARS = [2, 4, 8, 16];
+  const PRESETS = ['auto', 'fade', 'rise', 'blend', 'custom'];
+  const BUILTIN_PRESETS = ['fade', 'rise', 'blend'];
+  const VOLUME_MODES = ['overlap', 'cut'];
+  const EQ_MODES = ['auto', 'bass-swap', 'off', 'custom'];
+  const FILTER_MODES = ['auto', 'sweep', 'off'];
   const CURVES = ['equal', 'linear', 'smooth'];
   const LEGACY_KEYS = ['preset', 'bars', 'curve', 'bpmMatch', 'eq', 'filter'];
 
@@ -56,16 +61,38 @@
     return Number.isFinite(n) && n >= 0 ? round(n, 3) : null;
   }
 
+  function cleanBars(value) {
+    const n = Math.round(Number(value) || DEFAULT_BARS);
+    return BARS.reduce((best, bars) => (Math.abs(bars - n) < Math.abs(best - n) ? bars : best), DEFAULT_BARS);
+  }
+
   function normalizeTransition(value) {
     const s = value && typeof value === 'object' ? value : {};
+    const eq = cleanEq(s.eq);
+    const filter = round(clamp(Number(s.filter) || 0, 0, 100), 0);
+    const hasEq = ['outLow', 'outMid', 'outHigh', 'inLow', 'inMid', 'inHigh'].some((key) => Number(eq[key]) > 0);
+    const preset = PRESETS.includes(s.preset) ? s.preset : 'auto';
+    const eqMode = EQ_MODES.includes(s.eqMode) && !(s.eqMode === 'auto' && hasEq)
+      ? s.eqMode
+      : (hasEq ? 'custom' : 'auto');
+    const filterMode = FILTER_MODES.includes(s.filterMode) && !(s.filterMode === 'auto' && filter > 0)
+      ? s.filterMode
+      : (filter > 0 ? 'sweep' : 'auto');
     return {
       enabled: s.enabled !== false,
-      preset: PRESETS.includes(s.preset) ? s.preset : 'auto',
-      bars: clamp(Math.round(Number(s.bars) || DEFAULT_BARS), 1, 32),
+      preset,
+      // Custom keeps the shape of the preset it was edited from.
+      basePreset: BUILTIN_PRESETS.includes(preset)
+        ? preset
+        : (BUILTIN_PRESETS.includes(s.basePreset) ? s.basePreset : 'fade'),
+      volume: VOLUME_MODES.includes(s.volume) ? s.volume : 'overlap',
+      eqMode,
+      filterMode,
+      bars: cleanBars(s.bars),
       curve: CURVES.includes(s.curve) ? s.curve : 'equal',
       bpmMatch: s.bpmMatch !== false,
-      eq: cleanEq(s.eq),
-      filter: round(clamp(Number(s.filter) || 0, 0, 100), 0),
+      eq,
+      filter,
       entry: cleanTime(s.entry),
       exit: cleanTime(s.exit)
     };
@@ -75,6 +102,10 @@
     return normalizeTransition({
       enabled: true,
       preset: 'auto',
+      basePreset: 'fade',
+      volume: 'overlap',
+      eqMode: 'auto',
+      filterMode: 'auto',
       bars: DEFAULT_BARS,
       curve: 'equal',
       bpmMatch: true,
@@ -221,12 +252,24 @@
     const preset = config.preset && config.preset !== 'auto'
       ? config.preset.charAt(0).toUpperCase() + config.preset.slice(1)
       : 'Auto';
-    return `${preset} · ${config.bars || DEFAULT_BARS} bars`;
+    const volume = config.volume === 'cut' ? ' · Cut' : '';
+    return `${preset}${volume} · ${config.bars || DEFAULT_BARS} bars`;
+  }
+
+  // The row label for the volume-only phase.
+  function describeVolume(config) {
+    if (!config || config.enabled === false) return 'No mix';
+    return `${config.volume === 'cut' ? 'Cut' : 'Overlap'} · ${config.bars || DEFAULT_BARS} bars`;
   }
 
   return {
     DEFAULT_BARS,
+    BARS,
     PRESETS,
+    BUILTIN_PRESETS,
+    VOLUME_MODES,
+    EQ_MODES,
+    FILTER_MODES,
     CURVES,
     trackKey,
     edgeKey,
@@ -242,6 +285,7 @@
     resetTransition,
     edges,
     hasLegacy,
-    describe
+    describe,
+    describeVolume
   };
 });

@@ -611,13 +611,23 @@
     _setDeckValues(deck, values, when, duration, curve = 'equal') {
       if (!deck || !deck.gain || !this.ctx || !values) return;
       const end = when + Math.max(0.05, duration);
-      const set = (param, from, to, exponential = false) => {
+      // Values may be a pair ([from, to]) or a piecewise list ([start, middle, end]) used by the
+      // center-bass-swap curve. Points are spaced evenly across the transition.
+      const set = (param, points, exponential = false) => {
         if (!param) return;
+        const list = (Array.isArray(points) ? points : [points]).map((v) => Number(v) || 0);
+        if (!list.length) return;
+        if (list.length === 1) list.push(list[0]);
         try {
           param.cancelScheduledValues(when);
-          param.setValueAtTime(exponential ? Math.max(0.001, from) : from, when);
-          if (exponential) param.exponentialRampToValueAtTime(Math.max(0.001, to), end);
-          else param.linearRampToValueAtTime(to, end);
+          const first = exponential ? Math.max(0.001, list[0]) : list[0];
+          param.setValueAtTime(first, when);
+          for (let i = 1; i < list.length; i++) {
+            const at = when + ((end - when) * i) / (list.length - 1);
+            const value = exponential ? Math.max(0.001, list[i]) : list[i];
+            if (exponential) param.exponentialRampToValueAtTime(value, at);
+            else param.linearRampToValueAtTime(value, at);
+          }
         } catch (e) {}
       };
       const volume = values.volume || [1, 1];
@@ -633,8 +643,8 @@
             let v;
             if (curve === 'smooth') v = 1 - (p * p * (3 - 2 * p));
             else v = Math.cos((p * Math.PI) / 2);
-            // the incoming deck uses the mirrored curve
-            if (from <= 0.0001 && to === 1) v = 1 - v;
+            // equal-power incoming is sin(), not 1 - cos(): the two squares then sum to 1
+            if (from <= 0.0001 && to === 1) v = curve === 'smooth' ? 1 - v : Math.sin((p * Math.PI) / 2);
             samples[i] = Math.max(0.0001, v);
           }
           const param = deck.gain.gain;
@@ -642,21 +652,21 @@
           param.setValueAtTime(samples[0], when);
           param.setValueCurveAtTime(samples, when, Math.max(0.1, duration));
         } catch (e) {
-          set(deck.gain.gain, from, to);
+          set(deck.gain.gain, volume);
         }
       } else {
-        set(deck.gain.gain, from, to);
+        set(deck.gain.gain, volume);
       }
       const low = values.low || [0, 0];
       const mid = values.mid || [0, 0];
       const high = values.high || [0, 0];
-      set(deck.low && deck.low.gain, low[0], low[1]);
-      set(deck.mid && deck.mid.gain, mid[0], mid[1]);
-      set(deck.high && deck.high.gain, high[0], high[1]);
+      set(deck.low && deck.low.gain, low);
+      set(deck.mid && deck.mid.gain, mid);
+      set(deck.high && deck.high.gain, high);
       const hp = values.hp || [20, 20];
       const lp = values.lp || [20000, 20000];
-      set(deck.hp && deck.hp.frequency, hp[0], hp[1], true);
-      set(deck.lp && deck.lp.frequency, lp[0], lp[1], true);
+      set(deck.hp && deck.hp.frequency, hp, true);
+      set(deck.lp && deck.lp.frequency, lp, true);
     }
 
     // The outgoing song's second player gets its own chain, created once for the element the app reuses.
@@ -737,6 +747,152 @@
 
     cancelMixTransition() {
       this.resetMixChain();
+    }
+
+    // Audition a transition without touching the real decks. Resolves with { stop, done } once both
+    // sources are seeked and playing; the same curves the playback path uses are scheduled here.
+    previewMixTransition({ fromUrl, toUrl, plan } = {}) {
+      if (!fromUrl || !toUrl || !plan || !plan.curves) {
+        return Promise.reject(new Error('Preview is unavailable'));
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!this.ctx && AC) this.ctx = new AC({ latencyHint: 'playback' });
+      const ctx = this.ctx;
+      if (!ctx) return Promise.reject(new Error('Audio is not available'));
+      const resume = ctx.state === 'suspended' ? ctx.resume().catch(() => {}) : Promise.resolve();
+
+      const master = ctx.createGain();
+      const level = this.isMuted
+        ? 0
+        : Math.max(0, Math.min(1, (Number(this.volume) || 0.85) * (Number(this.audioSettings && this.audioSettings.volume) || 1)));
+      master.gain.value = level;
+      master.connect(ctx.destination);
+      const nodes = [];
+      let stopped = false;
+      let timer = 0;
+      let resolveDone = null;
+      const done = new Promise((resolve) => { resolveDone = resolve; });
+
+      const makeDeck = (url) => {
+        const el = new Audio();
+        el.preload = 'auto';
+        try {
+          const main = document.getElementById('native-audio');
+          if (main && main.crossOrigin) el.crossOrigin = main.crossOrigin;
+        } catch (e) {}
+        el.src = url;
+        const source = ctx.createMediaElementSource(el);
+        const low = ctx.createBiquadFilter();
+        low.type = 'lowshelf';
+        low.frequency.value = 120;
+        const mid = ctx.createBiquadFilter();
+        mid.type = 'peaking';
+        mid.frequency.value = 1000;
+        mid.Q.value = 0.9;
+        const high = ctx.createBiquadFilter();
+        high.type = 'highshelf';
+        high.frequency.value = 6000;
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.value = 20;
+        hp.Q.value = 0.7;
+        const lp = ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.value = 20000;
+        lp.Q.value = 0.7;
+        const gain = ctx.createGain();
+        gain.gain.value = 0.0001;
+        source.connect(low);
+        low.connect(mid);
+        mid.connect(high);
+        high.connect(hp);
+        hp.connect(lp);
+        lp.connect(gain);
+        gain.connect(master);
+        nodes.push(source, low, mid, high, hp, lp, gain, el);
+        return { el, gain, low, mid, high, hp, lp };
+      };
+
+      const stop = () => {
+        if (stopped) return;
+        stopped = true;
+        if (timer) clearTimeout(timer);
+        for (const node of nodes) {
+          if (node && node.tagName === 'AUDIO') {
+            try { node.pause(); node.removeAttribute('src'); node.load(); } catch (e) {}
+          } else if (node) {
+            try { node.disconnect(); } catch (e) {}
+          }
+        }
+        try { master.disconnect(); } catch (e) {}
+        if (resolveDone) resolveDone();
+      };
+
+      const seekDeck = (deck, at) => new Promise((resolve, reject) => {
+        const el = deck.el;
+        let settled = false;
+        let fallback = 0;
+        const finish = (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(fallback);
+          el.removeEventListener('loadedmetadata', onMeta);
+          el.removeEventListener('seeked', onSeek);
+          el.removeEventListener('error', onError);
+          if (err) reject(err);
+          else resolve();
+        };
+        const target = Math.max(0, Number(at) || 0);
+        const onMeta = () => {
+          clearTimeout(fallback);
+          const max = Number.isFinite(el.duration) && el.duration > 0 ? Math.max(0, el.duration - 0.1) : target;
+          const seekTo = Math.min(target, max);
+          if (seekTo <= 0.05) return finish();
+          try { el.currentTime = seekTo; } catch (e) { finish(); return; }
+          fallback = setTimeout(finish, 1500);
+        };
+        const onSeek = () => finish();
+        const onError = () => finish(new Error('Could not load audio for preview'));
+        el.addEventListener('loadedmetadata', onMeta, { once: true });
+        el.addEventListener('seeked', onSeek, { once: true });
+        el.addEventListener('error', onError, { once: true });
+        if (el.readyState >= 1) onMeta();
+        else {
+          try { el.load(); } catch (e) { finish(e); }
+          fallback = setTimeout(() => finish(new Error('Preview timed out')), 10000);
+        }
+      });
+
+      const outDeck = makeDeck(fromUrl);
+      const inDeck = makeDeck(toUrl);
+      const startAt = plan.point != null ? plan.point : 0;
+      const entryAt = plan.entry != null ? plan.entry : 0;
+
+      return resume
+        .then(() => Promise.all([seekDeck(outDeck, startAt), seekDeck(inDeck, entryAt)]))
+        .then(() => {
+          if (stopped) throw new Error('Preview stopped');
+          // Set the rate after load: some engines reset it when the media is loaded.
+          if (plan.outRate > 0) {
+            try { outDeck.el.playbackRate = plan.outRate; } catch (e) {}
+          }
+          if (plan.rate > 0) {
+            try { inDeck.el.playbackRate = plan.rate; } catch (e) {}
+          }
+          const playOut = outDeck.el.play();
+          const playIn = inDeck.el.play();
+          const begin = ctx.currentTime + 0.08;
+          const duration = Math.max(0.25, Number(plan.wallDuration || plan.duration) || 0);
+          this._setDeckValues(outDeck, plan.curves.out, begin, duration, plan.curve);
+          this._setDeckValues(inDeck, plan.curves.in, begin, duration, plan.curve);
+          timer = setTimeout(stop, (duration + 0.5) * 1000);
+          return Promise.all([Promise.resolve(playOut), Promise.resolve(playIn)]);
+        })
+        .then(() => ({ stop, done }))
+        .catch((err) => {
+          stop();
+          throw err;
+        });
     }
 
     mixReady() {

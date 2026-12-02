@@ -20,7 +20,11 @@ test('a default transition is explicit and safe', () => {
   const d = T.makeDefault();
   assert.strictEqual(d.enabled, true);
   assert.strictEqual(d.preset, 'auto');
-  assert.strictEqual(d.bars, 8);
+  assert.strictEqual(d.basePreset, 'fade');
+  assert.strictEqual(d.volume, 'overlap');
+  assert.strictEqual(d.eqMode, 'auto');
+  assert.strictEqual(d.filterMode, 'auto');
+  assert.strictEqual(d.bars, 4);
   assert.strictEqual(d.curve, 'equal');
   assert.strictEqual(d.bpmMatch, true);
   assert.strictEqual(d.filter, 0);
@@ -33,7 +37,7 @@ test('materialize creates one config per adjacent pair and keeps existing pairs'
   const pl = playlist();
   assert.strictEqual(T.materialize(pl), true);
   assert.deepStrictEqual(Object.keys(pl.mix.transitions).sort(), ['youtube:a>youtube:b', 'youtube:b>youtube:c']);
-  pl.mix.transitions['youtube:a>youtube:b'] = { ...T.makeDefault(), preset: 'blend', bars: 16 };
+  pl.mix.transitions['youtube:a>youtube:b'] = T.makeDefault({ preset: 'blend', bars: 16 });
   assert.strictEqual(T.materialize(pl), false);
   assert.strictEqual(pl.mix.transitions['youtube:a>youtube:b'].preset, 'blend');
   assert.strictEqual(pl.mix.transitions['youtube:a>youtube:b'].bars, 16);
@@ -84,7 +88,7 @@ test('values are clamped and partial EQ edits keep the other bands', () => {
     filter: 500,
     eq: { outLow: 99, inHigh: 4 }
   });
-  assert.strictEqual(cfg.bars, 32);
+  assert.strictEqual(cfg.bars, 16);
   assert.strictEqual(cfg.filter, 100);
   assert.strictEqual(cfg.eq.outLow, 18);
   assert.strictEqual(cfg.eq.inHigh, 4);
@@ -115,9 +119,34 @@ test('migration turns the old playlist-wide settings and mixOut into per-pair co
   assert.strictEqual(T.transitionFor(pl, a, b).preset, 'rise');
   assert.strictEqual(T.transitionFor(pl, a, b).bars, 4);
   assert.strictEqual(T.transitionFor(pl, a, b).eq.outLow, 9);
+  assert.strictEqual(T.transitionFor(pl, a, b).eqMode, 'custom');
   assert.strictEqual(T.transitionFor(pl, b, c).preset, 'blend');
   assert.strictEqual(T.transitionFor(pl, b, c).bars, 16);
   assert.strictEqual(T.transitionFor(pl, b, c).filter, 25);
+  assert.strictEqual(T.transitionFor(pl, b, c).filterMode, 'sweep');
+});
+
+test('custom presets keep a base shape and mode changes are normalized', () => {
+  const pl = playlist();
+  T.materialize(pl);
+  const cfg = T.updateTransition(pl, song('a'), song('b'), {
+    preset: 'custom',
+    basePreset: 'rise',
+    volume: 'cut',
+    eqMode: 'bass-swap',
+    filterMode: 'off'
+  });
+  assert.strictEqual(cfg.preset, 'custom');
+  assert.strictEqual(cfg.basePreset, 'rise');
+  assert.strictEqual(cfg.volume, 'cut');
+  assert.strictEqual(cfg.eqMode, 'bass-swap');
+  assert.strictEqual(cfg.filterMode, 'off');
+  assert.strictEqual(T.describe(cfg), 'Custom · Cut · 4 bars');
+  assert.strictEqual(T.describeVolume(T.makeDefault({ volume: 'cut', bars: 8 })), 'Cut · 8 bars');
+  assert.strictEqual(T.describeVolume(T.makeDefault({ bars: 2 })), 'Overlap · 2 bars');
+  const legacy = T.makeDefault({ preset: 'fade', eq: { outLow: 4 }, filter: 10 });
+  assert.strictEqual(legacy.eqMode, 'custom');
+  assert.strictEqual(legacy.filterMode, 'sweep');
 });
 
 test('a playlist without Mix state is left untouched', () => {

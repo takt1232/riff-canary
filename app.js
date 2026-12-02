@@ -1888,9 +1888,25 @@ document.addEventListener('DOMContentLoaded', async () => {
                           mixPrepCache: document.getElementById('mix-prep-cache'),
                           mixTransitionModal: document.getElementById('mix-transition-modal'),
                           mixTransitionTracks: document.getElementById('mix-transition-tracks'),
+                          mixTransitionSubtitle: document.getElementById('mix-transition-subtitle'),
+                          mixTransitionClose: document.getElementById('mix-transition-close'),
+                          mixTransitionPresets: document.getElementById('mix-transition-presets'),
+                          mixTransitionPreview: document.getElementById('mix-transition-preview'),
+                          mixTransitionBarsLabel: document.getElementById('mix-transition-bars-label'),
+                          mixTransitionVolume: document.getElementById('mix-transition-volume'),
+                          mixTransitionEqMode: document.getElementById('mix-transition-eq-mode'),
+                          mixTransitionFilterMode: document.getElementById('mix-transition-filter-mode'),
+                          mixTrVolumeSummary: document.getElementById('mix-tr-volume-summary'),
+                          mixTrEqSummary: document.getElementById('mix-tr-eq-summary'),
+                          mixTrFilterSummary: document.getElementById('mix-tr-filter-summary'),
+                          mixTrVolumeRow: document.getElementById('mix-tr-volume-row'),
+                          mixTrEqRow: document.getElementById('mix-tr-eq-row'),
+                          mixTrFilterRow: document.getElementById('mix-tr-filter-row'),
                           mixTransitionEnabled: document.getElementById('mix-transition-enabled'),
                           mixTransitionWave: document.getElementById('mix-transition-wave'),
                           mixTransitionCues: document.getElementById('mix-transition-cues'),
+                          mixTransitionOutOverview: document.getElementById('mix-transition-out-overview'),
+                          mixTransitionInOverview: document.getElementById('mix-transition-in-overview'),
                           mixTransitionPreset: document.getElementById('mix-transition-preset'),
                           mixTransitionBars: document.getElementById('mix-transition-bars'),
                           mixTransitionCurve: document.getElementById('mix-transition-curve'),
@@ -3802,6 +3818,39 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // A Mix transition is built from the prepared analyses of this song and the one that will follow it.
   // Any missing/fallback analysis simply returns null, and the ordinary crossfade setting takes over.
+  // This phase only exposes Volume. Keep the stored EQ/filter/beatmatch values for later, but do not
+  // let them affect the sound or the plan.
+  function mixVolumeOnlySettings(settings) {
+    const s = window.CanaryMixCore ? window.CanaryMixCore.normalizeSettings(settings) : { ...(settings || {}) };
+    s.eqMode = 'off';
+    s.filterMode = 'off';
+    s.bpmMatch = false;
+    return s;
+  }
+
+  // How early the planner should start looking at the next pair. Normal overlaps fit in 45 s; a Cut
+  // may have its cue much earlier in the outgoing song.
+  function currentMixLookahead(end) {
+    const fallback = 45;
+    if (!state.mixPlaylistId || state.isShuffle || !window.CanaryMixCore || !window.CanaryMixTransitions) return fallback;
+    const pl = state.playlists.find((p) => p.id === state.mixPlaylistId);
+    if (!pl || !pl.mix || !pl.mix.enabled) return fallback;
+    const nextTrack = state.queue && state.queue.slice(state.queueIndex + 1).find((t) => !isBlocked(t));
+    if (!nextTrack || !state.currentTrack) return fallback;
+    const config = window.CanaryMixTransitions.transitionFor(pl, state.currentTrack, nextTrack);
+    if (!config || config.enabled === false) return fallback;
+    const analysis = mixGetAnalysis(state.currentTrack);
+    const rate = (el.nativeAudio && el.nativeAudio.playbackRate) || 1;
+    const duration = window.CanaryMixCore.transitionDuration(analysis, config.bars, rate);
+    // A long 16-bar transition needs a longer lead than the old fixed 45 s.
+    let lead = Math.max(fallback, duration + 5);
+    if (config.exit != null) {
+      const exit = Number(config.exit);
+      if (Number.isFinite(exit) && Number(end) > exit) lead = Math.max(lead, Number(end) - exit + 4);
+    }
+    return lead;
+  }
+
   function currentMixPlan(end) {
     if (!state.mixPlaylistId || state.isShuffle || !window.CanaryMixCore || !window.CanaryMixTransitions) return null;
     const pl = state.playlists.find((p) => p.id === state.mixPlaylistId);
@@ -3817,6 +3866,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       // A terminal fallback still gets a clean standard fade instead of the listener's global Crossfade 0.
       const duration = Math.min(6, Math.max(2, (end || 0) / 4));
       if (!(duration > 0)) return null;
+      const point = Math.max(0, end - duration);
       return {
         v: window.CanaryMixCore.VERSION,
         fallback: true,
@@ -3825,17 +3875,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         bpmMatch: false,
         duration,
         wallDuration: duration,
-        point: Math.max(0, end - duration),
+        point,
+        tailEnd: end,
         end,
         curves: window.CanaryMixCore.curvesForPreset('fade'),
         toTrack: nextTrack,
-        entry: 0,
+        entry: mixClampEntry(nextTrack, 0, duration, Number(toAnalysis && toAnalysis.duration)),
         rate: null,
         playlistId: pl.id,
         edgeKey: window.CanaryMixTransitions.edgeKey(state.currentTrack, nextTrack)
       };
     }
-    const settings = window.CanaryMixCore.normalizeSettings(config);
+    const settings = mixVolumeOnlySettings(config);
     const rate = (el.nativeAudio && el.nativeAudio.playbackRate) || 1;
     const plan = window.CanaryMixCore.planTransition({
       fromAnalysis,
@@ -3848,10 +3899,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     plan.playlistId = pl.id;
     plan.edgeKey = window.CanaryMixTransitions.edgeKey(state.currentTrack, nextTrack);
     plan.toTrack = nextTrack;
-    plan.entry = config.entry != null && Number.isFinite(Number(config.entry))
+    plan.volume = settings.volume;
+    plan.cut = plan.cut || settings.volume === 'cut';
+    plan.entry = mixClampEntry(nextTrack, config.entry != null && Number.isFinite(Number(config.entry))
       ? Number(config.entry)
-      : window.CanaryMixCore.entryPoint(toAnalysis);
-    plan.rate = settings.bpmMatch ? window.CanaryMixCore.matchedRate(fromAnalysis, toAnalysis, rate) : null;
+      : window.CanaryMixCore.entryPoint(toAnalysis), plan.duration, Number(toAnalysis && toAnalysis.duration));
+    plan.rate = null;
     return plan;
   }
 
@@ -3977,6 +4030,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
     arm();
   }
+  // Cut transitions do not overlap: stop at the cue and let the next song start at its entry.
+  function finishCutCrossfade(plan) {
+    if (queueFinished()) { dropCrossfadePrep(); return; }
+    const entry = plan && plan.toTrack
+      ? { trackKey: getTrackCanonicalId(plan.toTrack), time: plan.entry || 0, rate: plan.rate || null }
+      : null;
+    dropCrossfadePrep();
+    xfade.pendingEntry = entry;
+    state._isNaturalEnding = true;
+    try { playNext(); } finally { state._isNaturalEnding = false; }
+  }
+
   // the main player is at the point: the tail takes over the old song, the main player goes on to the next one
   function startCrossfade() {
     const a = el.nativeAudio;
@@ -3984,6 +4049,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!p || p.started) return;
     p.started = true;
     clearTimeout(p.timer);
+    if (p.plan && p.plan.cut) { finishCutCrossfade(p.plan); return; }
     const fallback = () => {
       if (xfade.prep === p) dropCrossfadePrep();
       if (p.token !== state.loadToken || a.paused || crossfadeTriggered) return;
@@ -7204,10 +7270,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         // A prepared Mix plan replaces the global Crossfade setting for this hand-off. Build it only near
         // the end (or reuse the plan already prepared), so ordinary playback does not parse analyses 4x/s.
         let mixPlan = xfade.prep && xfade.prep.plan ? xfade.prep.plan : null;
-        if (!sleepAtEnd && !mixPlan && end - cur <= 45 && !queueFinished() && canOverlap(el.nativeAudio)) {
+        if (!sleepAtEnd && !mixPlan && end - cur <= currentMixLookahead(end) && !queueFinished() && canOverlap(el.nativeAudio)) {
           mixPlan = currentMixPlan(end);
         }
-        const X = mixPlan ? mixPlan.duration : crossfadeSeconds();
+        // A cut has no overlap duration, but it still needs the prepare/start pass below.
+        const X = mixPlan ? (mixPlan.cut ? 1 : mixPlan.duration) : crossfadeSeconds();
         if (X > 0) {
           let step = null;
           if (!sleepAtEnd && canOverlap(el.nativeAudio) && !queueFinished()) {
@@ -7223,12 +7290,13 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
           }
           if (step === 'prepare' && !xfade.prep) {
-            prepareCrossfade(mixPlan ? mixPlan.point : window.CanaryTrim.crossfadePoint(end, X), end, mixPlan);
+            const mixEnd = mixPlan && mixPlan.tailEnd != null ? mixPlan.tailEnd : end;
+            prepareCrossfade(mixPlan ? mixPlan.point : window.CanaryTrim.crossfadePoint(end, X), mixEnd, mixPlan);
           } else if (step === 'start' && !xfade.prep) {
             // The seek/scrub landed after the normal prepare window. Catch up from here; the tail
             // starts as soon as it is ready, and the fade is shortened to the time that is left.
             if (mixPlan) {
-              prepareCrossfade(cur, end, mixPlan, true);
+              prepareCrossfade(cur, mixPlan.tailEnd != null ? mixPlan.tailEnd : end, mixPlan, true);
             } else {
               const fade = window.CanaryTrim.endFadeSeconds(cur, end, crossfadeSeconds(), el.nativeAudio.playbackRate);
               if (fade > 0) {
@@ -7239,7 +7307,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           } else if (step === 'start' && xfade.prep && xfade.prep.plan) {
             // A catch-up waits for its tail's seeked event; starting before that would fall back early.
             if (!xfade.prep.catchUp || xfade.prep.ready) startCrossfade();
-          } else if (!step && !xfade.prep) {
+          } else if (!step && !xfade.prep && !mixPlan) {
             const fade = window.CanaryTrim.endFadeSeconds(cur, end, X, el.nativeAudio.playbackRate);
             if (fade > 0) {
               crossfadeTriggered = true;
@@ -9214,7 +9282,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (visible && window.CanaryMixTransitions) {
           const config = window.CanaryMixTransitions.transitionFor(pl, track, next)
             || window.CanaryMixTransitions.makeDefault();
-          mixSetText(strip.querySelector('[data-mix-edge-text]'), Tm('to {0} · {1}', next.title || T('next song'), window.CanaryMixTransitions.describe(config)));
+          mixSetText(strip.querySelector('[data-mix-edge-text]'), Tm('to {0} · {1}', next.title || T('next song'), window.CanaryMixTransitions.describeVolume(config)));
           strip.classList.toggle('mix-off', config.enabled === false);
         }
       }
@@ -9725,6 +9793,239 @@ document.addEventListener('DOMContentLoaded', async () => {
   let mixTransitionEdit = null;
   let mixTransitionWaveState = null;
   let mixCueDrag = null;
+  let mixTransitionRenderRaf = 0;
+  let mixOverviewDrag = null;
+  let mixOverviewState = null;
+  const mixPreviewState = { token: 0, controller: null, wasPlaying: false, loading: false, prevKeepRunning: undefined };
+
+  function mixFallbackPeaks(track) {
+    if (!window.CanaryTrim || !window.CanaryTrim.placeholderPeaks) return [];
+    const key = window.CanaryMixPrep ? window.CanaryMixPrep.trackKey(track) : (track && (track.id || track.title)) || 'mix';
+    return window.CanaryTrim.placeholderPeaks(key, 160);
+  }
+
+  function mixTransitionDuration(track, analysis) {
+    const full = Math.max(1, Number(analysis && analysis.duration) || Number(track && track.duration) || 180);
+    try {
+      const trim = typeof getTrackTrim === 'function' ? getTrackTrim(track) : null;
+      if (trim && window.CanaryTrim && window.CanaryTrim.isActive(trim)) return Math.min(trim.end, full);
+    } catch (e) {}
+    return full;
+  }
+
+  // A trimmed incoming song cannot start before its kept part, and the selected window must fit.
+  function mixClampEntry(track, entry, duration = 0, endOverride = 0) {
+    let value = Math.max(0, Number(entry) || 0);
+    let end = Math.max(0, Number(endOverride) || Number(track && track.duration) || 0);
+    try {
+      const trim = typeof getTrackTrim === 'function' ? getTrackTrim(track) : null;
+      if (trim && window.CanaryTrim && window.CanaryTrim.isActive(trim)) {
+        value = Math.max(Number(trim.start) || 0, value);
+        end = Math.max(0, Number(trim.end) || end);
+      }
+    } catch (e) {}
+    if (end > 0) {
+      const maxStart = Math.max(0, end - Math.max(0, Number(duration) || 0) - 0.5);
+      value = Math.min(value, maxStart);
+    }
+    return value;
+  }
+
+  function mixFormatCue(value) {
+    if (window.CanaryTrim && window.CanaryTrim.formatPreciseTime) return window.CanaryTrim.formatPreciseTime(value);
+    return `${Math.round(Number(value) || 0)}s`;
+  }
+
+  function mixCurveLabel(value) {
+    if (value === 'linear') return 'Linear';
+    if (value === 'smooth') return 'Smooth';
+    return 'Equal power';
+  }
+
+  function mixTransitionTrackCard(track, analysis, role) {
+    const thumb = (typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(track) : '') || (track && track.thumbnail) || '';
+    const bpm = analysis && Number(analysis.bpm) > 0 ? `${Math.round(Number(analysis.bpm))} BPM` : '';
+    const key = analysis && analysis.camelot ? analysis.camelot : '';
+    const meta = analysis && analysis.fallback ? 'Standard fade' : [bpm, key].filter(Boolean).join(' · ');
+    return `<div class="mix-tr-track ${role}">
+      <img src="${escapeHtml(thumb)}" alt="" loading="lazy" decoding="async">
+      <div class="mix-tr-track-copy">
+        <span class="mix-tr-track-name">${escapeHtml((track && track.title) || 'Untitled')}</span>
+        <span class="mix-tr-track-artist">${escapeHtml((track && track.artist) || '')}</span>
+      </div>
+      <span class="mix-tr-track-meta">${escapeHtml(meta)}</span>
+    </div>`;
+  }
+
+  function mixUpdatePresetChips() {
+    if (!el.mixTransitionPresets) return;
+    const value = el.mixTransitionPreset ? el.mixTransitionPreset.value : 'auto';
+    el.mixTransitionPresets.querySelectorAll('[data-preset]').forEach((chip) => {
+      const on = chip.dataset.preset === value;
+      chip.classList.toggle('active', on);
+      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function mixSyncSummaries(settings) {
+    const s = window.CanaryMixCore ? window.CanaryMixCore.normalizeSettings(settings) : settings;
+    const volume = s.volume === 'cut' ? 'Cut' : `Overlap · ${mixCurveLabel(s.curve)}`;
+    const eq = s.eqMode === 'bass-swap' ? 'Center bass swap'
+      : s.eqMode === 'off' ? 'Off'
+        : s.eqMode === 'custom' ? 'Custom' : 'Auto';
+    const filter = s.filterMode === 'sweep' ? `High-pass sweep · ${s.filter || 60}%`
+      : s.filterMode === 'off' ? 'Off' : 'Auto';
+    if (el.mixTrVolumeSummary) el.mixTrVolumeSummary.textContent = volume;
+    if (el.mixTrEqSummary) el.mixTrEqSummary.textContent = eq;
+    if (el.mixTrFilterSummary) el.mixTrFilterSummary.textContent = filter;
+    if (el.mixTransitionBarsLabel) el.mixTransitionBarsLabel.textContent = s.volume === 'cut' ? 'Cut' : `${s.bars || 4} bars`;
+    if (el.mixTrEqRow && (s.eqMode === 'custom' || s.eqMode === 'bass-swap')) el.mixTrEqRow.open = true;
+    if (el.mixTrFilterRow && s.filterMode === 'sweep') el.mixTrFilterRow.open = true;
+    if (el.mixTrVolumeRow && s.volume === 'cut') el.mixTrVolumeRow.open = true;
+  }
+
+  function mixUpdatePresetBaseFromCurrent() {
+    if (!mixTransitionEdit) return 'fade';
+    const current = el.mixTransitionPreset ? el.mixTransitionPreset.value : 'auto';
+    const fromA = mixGetAnalysis(mixTransitionEdit.fromTrack);
+    const toA = mixGetAnalysis(mixTransitionEdit.toTrack);
+    if (current === 'auto') return window.CanaryMixCore ? window.CanaryMixCore.choosePreset(fromA, toA) : 'fade';
+    if (window.CanaryMixCore && window.CanaryMixCore.BUILTIN_PRESETS.includes(current)) return current;
+    return mixTransitionEdit.basePreset || 'fade';
+  }
+
+  function mixMarkCustom() {
+    if (!mixTransitionEdit) return;
+    const input = el.mixTransitionPreset;
+    if (!input || input.value === 'custom') return;
+    mixTransitionEdit.basePreset = mixUpdatePresetBaseFromCurrent();
+    input.value = 'custom';
+    mixUpdatePresetChips();
+  }
+
+  function mixResetAdvancedControls() {
+    const put = (node, value) => { if (node) node.value = String(value); };
+    if (el.mixTransitionVolume) el.mixTransitionVolume.value = 'overlap';
+    if (el.mixTransitionEqMode) el.mixTransitionEqMode.value = 'auto';
+    if (el.mixTransitionFilterMode) el.mixTransitionFilterMode.value = 'auto';
+    put(el.mixTrOutLow, 0);
+    put(el.mixTrOutMid, 0);
+    put(el.mixTrOutHigh, 0);
+    put(el.mixTrInLow, 0);
+    put(el.mixTrInMid, 0);
+    put(el.mixTrInHigh, 0);
+    put(el.mixTrFilter, 0);
+  }
+
+  function mixSetPreset(name) {
+    if (!mixTransitionEdit) return;
+    const core = window.CanaryMixCore;
+    const input = el.mixTransitionPreset;
+    if (!input) return;
+    if (name === 'custom') {
+      if (input.value !== 'custom') {
+        mixTransitionEdit.basePreset = mixUpdatePresetBaseFromCurrent();
+      }
+      input.value = 'custom';
+    } else {
+      input.value = name;
+      mixTransitionEdit.basePreset = core && core.BUILTIN_PRESETS.includes(name) ? name : 'fade';
+      mixResetAdvancedControls();
+    }
+    mixUpdatePresetChips();
+    updateMixTransitionLabels();
+    mixSyncSummaries(readMixTransitionControls());
+    scheduleMixTransitionRender();
+    stopMixPreview();
+  }
+
+  function scheduleMixTransitionRender(settings) {
+    if (!mixTransitionEdit) return;
+    if (mixTransitionRenderRaf) cancelAnimationFrame(mixTransitionRenderRaf);
+    mixTransitionRenderRaf = requestAnimationFrame(() => {
+      mixTransitionRenderRaf = 0;
+      if (!mixTransitionEdit) return;
+      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, settings || readMixTransitionControls());
+    });
+  }
+
+  function drawMixOverview(canvas, info, selection, color) {
+    if (!canvas || !info) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width) return null;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(rect.width * dpr);
+    canvas.height = Math.round(rect.height * dpr);
+    const c = canvas.getContext('2d');
+    if (!c) return null;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const W = rect.width;
+    const H = rect.height;
+    c.clearRect(0, 0, W, H);
+    const styles = getComputedStyle(document.documentElement);
+    const primary = styles.getPropertyValue('--md-sys-color-primary').trim() || '#a8c7fa';
+    const outline = styles.getPropertyValue('--md-sys-color-outline').trim() || '#918f99';
+    const duration = Math.max(1, Number(info.duration) || 1);
+    const peaks = info.peaks || [];
+    const mid = H / 2;
+
+    c.fillStyle = `${outline}14`;
+    c.fillRect(0, 0, W, H);
+    c.strokeStyle = `${outline}2e`;
+    c.beginPath();
+    c.moveTo(0, mid + 0.5);
+    c.lineTo(W, mid + 0.5);
+    c.stroke();
+
+    c.fillStyle = `${outline}88`;
+    if (peaks.length) {
+      const step = W / peaks.length;
+      for (let i = 0; i < peaks.length; i++) {
+        const peak = Math.max(0.06, Math.min(1, Number(peaks[i]) || 0));
+        const h = peak * (H * 0.32);
+        c.fillRect(i * step, mid - h, Math.max(1, step * 0.7), h * 2);
+      }
+    }
+
+    const start = Math.max(0, Math.min(duration, Number(selection && selection.start) || 0));
+    const end = Math.max(start, Math.min(duration, Number(selection && selection.end) || start));
+    const x0 = (start / duration) * W;
+    const x1 = (end / duration) * W;
+    const width = Math.max(2, x1 - x0);
+    c.fillStyle = `${primary}36`;
+    c.fillRect(x0, 0, width, H);
+    c.strokeStyle = primary;
+    c.lineWidth = 1.5;
+    c.strokeRect(x0 + 0.5, 0.5, Math.max(1, width - 1), H - 1);
+    c.fillStyle = primary;
+    c.fillRect(x0, 0, 2, H);
+    c.fillStyle = `${primary}cc`;
+    c.font = '600 9px system-ui, sans-serif';
+    c.fillText('drag', Math.min(W - 24, x0 + 6), 12);
+
+    return {
+      duration,
+      width: W,
+      selection: { start, end },
+      selectionDuration: Math.max(0, end - start),
+      analysis: info.analysis || null
+    };
+  }
+
+  function renderMixTransitionOverviews(view) {
+    if (!view || !el.mixTransitionOutOverview || !el.mixTransitionInOverview) {
+      mixOverviewState = null;
+      [el.mixTransitionOutOverview, el.mixTransitionInOverview].forEach((canvas) => {
+        if (!canvas) return;
+        const c = canvas.getContext('2d');
+        if (c) c.clearRect(0, 0, canvas.width, canvas.height);
+      });
+      return;
+    }
+    const out = drawMixOverview(el.mixTransitionOutOverview, view.from, view.selection && view.selection.outgoing, 'out');
+    const inc = drawMixOverview(el.mixTransitionInOverview, view.to, view.selection && view.selection.incoming, 'in');
+    mixOverviewState = out && inc ? { out, in: inc } : null;
+  }
 
   function renderMixTransitionWave(fromTrack, toTrack, settings) {
     const canvas = el.mixTransitionWave;
@@ -9735,126 +10036,237 @@ document.addEventListener('DOMContentLoaded', async () => {
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(rect.width * dpr);
       canvas.height = Math.round(rect.height * dpr);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
-      const W = canvas.width;
-      const H = canvas.height;
+      const c = canvas.getContext('2d');
+      if (!c) return;
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const W = rect.width;
+      const H = rect.height;
+      c.clearRect(0, 0, W, H);
       const styles = getComputedStyle(document.documentElement);
       const primary = styles.getPropertyValue('--md-sys-color-primary').trim() || '#a8c7fa';
       const outline = styles.getPropertyValue('--md-sys-color-outline').trim() || '#918f99';
-      ctx.clearRect(0, 0, W, H);
+      const surface = styles.getPropertyValue('--md-sys-color-on-surface').trim() || '#e6e6e8';
 
       const a = mixGetAnalysis(fromTrack);
       const b = mixGetAnalysis(toTrack);
-      const fallbackBars = 96;
-      const peaksA = a && Array.isArray(a.peaks) && a.peaks.length
-        ? a.peaks
-        : (window.CanaryTrim ? window.CanaryTrim.placeholderPeaks(window.CanaryMixPrep ? window.CanaryMixPrep.trackKey(fromTrack) : 'a', fallbackBars) : []);
-      const peaksB = b && Array.isArray(b.peaks) && b.peaks.length
-        ? b.peaks
-        : (window.CanaryTrim ? window.CanaryTrim.placeholderPeaks(window.CanaryMixPrep ? window.CanaryMixPrep.trackKey(toTrack) : 'b', fallbackBars) : []);
-      const pad = 7 * dpr;
-      const mid = H / 2;
-      const drawRow = (peaks, from, to, color) => {
-        if (!peaks.length) return;
-        const step = (to - from) / peaks.length;
-        const barW = Math.max(1, step * 0.62);
-        ctx.fillStyle = color;
-        for (let i = 0; i < peaks.length; i++) {
-          const value = Math.max(0.08, Math.min(1, Number(peaks[i]) || 0));
-          const h = value * (mid - pad * 1.6);
-          ctx.fillRect(from + i * step + (step - barW) / 2, mid - h, barW, h);
-        }
-      };
-      ctx.globalAlpha = 0.68;
-      drawRow(peaksA, pad, W - pad, primary);
-      ctx.globalAlpha = 0.42;
-      drawRow(peaksB, pad, W - pad, outline);
-      ctx.globalAlpha = 1;
-      ctx.strokeStyle = `${primary}66`;
-      ctx.lineWidth = Math.max(1, dpr);
-      ctx.beginPath();
-      ctx.moveTo(0, mid);
-      ctx.lineTo(W, mid);
-      ctx.stroke();
-
-      const durationA = Math.max(1, Number(a && a.duration) || Number(fromTrack && fromTrack.duration) || 180);
-      const durationB = Math.max(1, Number(b && b.duration) || Number(toTrack && toTrack.duration) || 180);
-      const plan = window.CanaryMixCore && a && b
-        ? window.CanaryMixCore.planTransition({ fromAnalysis: a, toAnalysis: b, settings, end: durationA, playbackRate: 1 })
-        : null;
-      const manualExit = mixTransitionEdit && mixTransitionEdit.exit != null && Number.isFinite(Number(mixTransitionEdit.exit))
-        ? Math.max(0, Math.min(durationA, Number(mixTransitionEdit.exit)))
-        : null;
-      const manualEntry = mixTransitionEdit && mixTransitionEdit.entry != null && Number.isFinite(Number(mixTransitionEdit.entry))
-        ? Math.max(0, Math.min(durationB, Number(mixTransitionEdit.entry)))
-        : null;
-      const exitTime = manualExit != null ? manualExit : (plan ? plan.point : Math.max(0, durationA - 8));
-      const entryTime = manualEntry != null ? manualEntry : (plan && plan.entry != null ? plan.entry : 0);
-      const exitX = Math.max(0, Math.min(W, (exitTime / durationA) * W));
-      const entryX = Math.max(0, Math.min(W, (entryTime / durationB) * W));
-      const tailSeconds = Math.max(0, durationA - exitTime);
-      const incomingEnd = Math.max(entryX, Math.min(W, ((entryTime + (plan ? plan.duration : tailSeconds)) / durationB) * W));
-
-      ctx.fillStyle = `${primary}20`;
-      ctx.fillRect(exitX, pad, W - exitX, mid - pad * 1.6);
-      ctx.fillStyle = `${outline}20`;
-      ctx.fillRect(entryX, mid, incomingEnd - entryX, mid - pad * 1.6);
-
-      const drawCue = (x, from, to, color) => {
-        ctx.strokeStyle = color;
-        ctx.lineWidth = Math.max(1, dpr * 1.5);
-        ctx.beginPath();
-        ctx.moveTo(x, from);
-        ctx.lineTo(x, to);
-        ctx.stroke();
-        ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(x, (from + to) / 2, 4 * dpr, 0, Math.PI * 2);
-        ctx.fill();
-      };
-      drawCue(exitX, pad, mid - pad, primary);
-      drawCue(entryX, mid + pad, H - pad, outline);
-
-      ctx.font = `${Math.round(10 * dpr)}px system-ui, sans-serif`;
-      ctx.fillStyle = primary;
-      ctx.fillText('OUTGOING', pad, pad + 10 * dpr);
-      ctx.fillStyle = outline;
-      ctx.fillText('INCOMING', pad, mid + pad + 12 * dpr);
-
-      // Pointer drag maps x back through these values.
-      mixTransitionWaveState = { durationA, durationB, width: rect.width, height: rect.height };
-      if (el.mixTransitionCues) {
-        const fmt = (value) => (window.CanaryTrim && window.CanaryTrim.formatPreciseTime
-          ? window.CanaryTrim.formatPreciseTime(value)
-          : `${Math.round(value)}s`);
-        el.mixTransitionCues.innerHTML = `<span class="cue-out">Out: ${manualExit != null ? fmt(exitTime) : 'Auto'}</span><span class="cue-in">In: ${manualEntry != null ? fmt(entryTime) : 'Auto'}</span>`;
+      const durationA = mixTransitionDuration(fromTrack, a);
+      const viewSettings = window.CanaryMixCore ? mixVolumeOnlySettings(settings) : settings;
+      if (window.CanaryMixCore) {
+        const entry = settings && settings.entry != null
+          ? settings.entry
+          : window.CanaryMixCore.entryPoint(b);
+        const approxDuration = window.CanaryMixCore.transitionDuration(a, viewSettings.bars, 1);
+        viewSettings.entry = mixClampEntry(toTrack, entry, approxDuration, Number(b && b.duration));
       }
+      const view = window.CanaryMixCore ? window.CanaryMixCore.transitionView({
+        fromTrack,
+        toTrack,
+        fromAnalysis: a,
+        toAnalysis: b,
+        settings: viewSettings,
+        end: durationA,
+        playbackRate: 1,
+        fromPeaks: a && Array.isArray(a.peaks) && a.peaks.length ? a.peaks : mixFallbackPeaks(fromTrack),
+        toPeaks: b && Array.isArray(b.peaks) && b.peaks.length ? b.peaks : mixFallbackPeaks(toTrack)
+      }) : null;
+
+      if (!view) {
+        c.fillStyle = outline;
+        c.font = '12px system-ui, sans-serif';
+        c.fillText(T('Not enough audio to plan this transition'), 12, H / 2);
+        mixTransitionWaveState = null;
+        renderMixTransitionOverviews(null);
+        if (el.mixTransitionCues) el.mixTransitionCues.textContent = '';
+        if (el.mixTransitionBarsLabel) el.mixTransitionBarsLabel.textContent = T('No room');
+        return;
+      }
+
+      const s = view.settings;
+      const padX = 10;
+      const usable = Math.max(1, W - padX * 2);
+      const xFor = (t) => padX + ((t - view.window.start) / view.window.duration) * usable;
+      const outMid = H * 0.29;
+      const inMid = H * 0.71;
+      const waveH = H * 0.2;
+      const x0 = xFor(0);
+      const xTail = xFor(view.tail);
+      if (el.mixTransitionPreview) el.mixTransitionPreview.style.left = `${x0}px`;
+      if (el.mixTransitionBarsLabel) {
+        el.mixTransitionBarsLabel.style.left = `${view.tail > 0 ? (x0 + xTail) / 2 : x0}px`;
+        el.mixTransitionBarsLabel.textContent = view.label;
+      }
+
+      if (view.tail > 0) {
+        c.fillStyle = `${primary}18`;
+        c.fillRect(x0, 8, Math.max(0, xTail - x0), H - 16);
+      }
+
+      for (const bar of view.bars) {
+        const x = xFor(bar.time);
+        if (x < padX - 1 || x > W - padX + 1) continue;
+        c.strokeStyle = `${outline}44`;
+        c.lineWidth = 1;
+        c.beginPath();
+        c.moveTo(x, 8);
+        c.lineTo(x, H - 8);
+        c.stroke();
+        for (const beat of bar.beats) {
+          const bx = xFor(beat);
+          if (bx <= x + 0.5 || bx < padX || bx > W - padX) continue;
+          c.strokeStyle = `${outline}1f`;
+          c.beginPath();
+          c.moveTo(bx, 8);
+          c.lineTo(bx, H - 8);
+          c.stroke();
+        }
+      }
+
+      c.strokeStyle = `${outline}33`;
+      c.beginPath();
+      c.moveTo(padX, outMid);
+      c.lineTo(W - padX, outMid);
+      c.stroke();
+      c.beginPath();
+      c.moveTo(padX, inMid);
+      c.lineTo(W - padX, inMid);
+      c.stroke();
+
+      const drawPeaks = (info, mid, color, alpha) => {
+        const peaks = info.peaks || [];
+        if (!peaks.length || !(info.duration > 0)) return;
+        const from = Math.max(view.window.start, info.activeStart);
+        const to = Math.min(view.window.end, info.activeEnd);
+        if (to <= from) return;
+        c.globalAlpha = alpha;
+        c.fillStyle = color;
+        for (let i = 0; i < peaks.length; i++) {
+          const trackTime = ((i + 0.5) / peaks.length) * info.duration;
+          const rel = info.activeStart + trackTime - info.trackStart;
+          if (rel < from || rel > to) continue;
+          const x = xFor(rel);
+          const peak = Math.max(0.06, Math.min(1, Number(peaks[i]) || 0));
+          const h = peak * waveH;
+          c.fillRect(x - 1.2, mid - h, 2.4, h * 2);
+        }
+        c.globalAlpha = 1;
+      };
+      drawPeaks(view.from, outMid, primary, 0.72);
+      drawPeaks(view.to, inMid, surface, 0.52);
+
+      const curveValue = (p, kind) => {
+        const x = Math.max(0, Math.min(1, p));
+        if (s.curve === 'linear') return kind === 'in' ? x : 1 - x;
+        if (s.curve === 'smooth') {
+          const v = x * x * (3 - 2 * x);
+          return kind === 'in' ? v : 1 - v;
+        }
+        return window.CanaryMixCore.volumeCurve(x, kind);
+      };
+      const drawCurve = (mid, kind, color) => {
+        if (view.tail <= 0) return;
+        c.strokeStyle = color;
+        c.lineWidth = 2;
+        c.globalAlpha = 0.9;
+        c.beginPath();
+        for (let i = 0; i <= 60; i++) {
+          const p = i / 60;
+          const x = xFor(p * view.tail);
+          const v = curveValue(p, kind);
+          const y = kind === 'out' ? mid - v * waveH : mid + waveH - v * waveH;
+          if (i === 0) c.moveTo(x, y);
+          else c.lineTo(x, y);
+        }
+        c.stroke();
+        c.globalAlpha = 1;
+      };
+      drawCurve(outMid, 'out', `${primary}cc`);
+      drawCurve(inMid, 'in', `${surface}aa`);
+
+      if (view.plan.cut) {
+        c.strokeStyle = '#ffb4ab';
+        c.lineWidth = 2;
+        c.setLineDash([4, 4]);
+        c.beginPath();
+        c.moveTo(x0, 8);
+        c.lineTo(x0, H - 8);
+        c.stroke();
+        c.setLineDash([]);
+      } else {
+        c.strokeStyle = primary;
+        c.lineWidth = 1.5;
+        c.beginPath();
+        c.moveTo(x0, 8);
+        c.lineTo(x0, H - 8);
+        c.stroke();
+      }
+
+      c.fillStyle = primary;
+      c.beginPath();
+      c.arc(x0, outMid, 4, 0, Math.PI * 2);
+      c.fill();
+      c.fillStyle = surface;
+      c.beginPath();
+      c.arc(x0, inMid, 4, 0, Math.PI * 2);
+      c.fill();
+
+      c.font = '600 10px system-ui, sans-serif';
+      c.fillStyle = primary;
+      c.fillText('OUTGOING', padX, 16);
+      c.fillStyle = surface;
+      c.fillText('INCOMING', padX, H - 7);
+
+      mixTransitionWaveState = { view, padX, usable };
+      if (el.mixTransitionCues) {
+        const exitManual = mixTransitionEdit && mixTransitionEdit.exit != null;
+        const entryManual = mixTransitionEdit && mixTransitionEdit.entry != null;
+        const exitTime = view.plan.point;
+        const entryTime = view.plan.entry != null ? view.plan.entry : 0;
+        const exitText = exitManual ? mixFormatCue(exitTime) : `${T('Auto')} · ${mixFormatCue(exitTime)}`;
+        const entryText = entryManual ? mixFormatCue(entryTime) : `${T('Auto')} · ${mixFormatCue(entryTime)}`;
+        el.mixTransitionCues.innerHTML = `<span class="cue-out">Out: ${exitText}</span>`
+          + `<span class="cue-in">In: ${entryText}</span>`
+          + `<span class="cue-hint">${T('Drag a waveform or overview window to move its cue · double-click to reset')}</span>`;
+      }
+      renderMixTransitionOverviews(view);
     });
   }
 
   function syncMixTransitionControls(settings) {
+    const s = window.CanaryMixCore ? window.CanaryMixCore.normalizeSettings(settings) : settings;
     if (mixTransitionEdit) {
-      mixTransitionEdit.entry = settings.entry != null && Number.isFinite(Number(settings.entry)) ? Number(settings.entry) : null;
-      mixTransitionEdit.exit = settings.exit != null && Number.isFinite(Number(settings.exit)) ? Number(settings.exit) : null;
+      mixTransitionEdit.entry = s.entry != null && Number.isFinite(Number(s.entry)) ? Number(s.entry) : null;
+      mixTransitionEdit.exit = s.exit != null && Number.isFinite(Number(s.exit)) ? Number(s.exit) : null;
+      mixTransitionEdit.basePreset = s.basePreset || 'fade';
     }
-    if (el.mixTransitionEnabled) el.mixTransitionEnabled.checked = settings.enabled !== false;
-    if (el.mixTransitionPreset) el.mixTransitionPreset.value = settings.preset || 'auto';
-    if (el.mixTransitionBars) el.mixTransitionBars.value = String(settings.bars || 8);
-    if (el.mixTransitionCurve) el.mixTransitionCurve.value = settings.curve || 'equal';
-    if (el.mixTransitionBpm) el.mixTransitionBpm.checked = settings.bpmMatch !== false;
-    const eq = settings.eq && typeof settings.eq === 'object' ? settings.eq : {};
+    if (el.mixTransitionEnabled) el.mixTransitionEnabled.checked = s.enabled !== false;
+    if (el.mixTransitionPreset) el.mixTransitionPreset.value = s.preset || 'auto';
+    if (el.mixTransitionVolume) el.mixTransitionVolume.value = s.volume || 'overlap';
+    if (el.mixTransitionEqMode) el.mixTransitionEqMode.value = s.eqMode || 'auto';
+    if (el.mixTransitionFilterMode) el.mixTransitionFilterMode.value = s.filterMode || 'auto';
+    if (el.mixTransitionBars) el.mixTransitionBars.value = String(s.bars || 4);
+    if (el.mixTransitionCurve) el.mixTransitionCurve.value = s.curve || 'equal';
+    if (el.mixTransitionBpm) el.mixTransitionBpm.checked = s.bpmMatch !== false;
+    const eq = s.eq && typeof s.eq === 'object' ? s.eq : {};
     const put = (node, value) => { if (node) node.value = String(value || 0); };
-    put(el.mixTrOutLow, eq.outLow);
+    put(el.mixTrOutLow, s.eqMode === 'bass-swap' && !eq.outLow ? 12 : eq.outLow);
     put(el.mixTrOutMid, eq.outMid);
     put(el.mixTrOutHigh, eq.outHigh);
-    put(el.mixTrInLow, eq.inLow);
+    put(el.mixTrInLow, s.eqMode === 'bass-swap' && !eq.inLow ? 12 : eq.inLow);
     put(el.mixTrInMid, eq.inMid);
     put(el.mixTrInHigh, eq.inHigh);
-    put(el.mixTrFilter, settings.filter);
+    put(el.mixTrFilter, s.filterMode === 'sweep' && !s.filter ? 60 : s.filter);
+    const current = readMixTransitionControls();
+    if (el.mixTransitionPreset && current.preset !== el.mixTransitionPreset.value) {
+      el.mixTransitionPreset.value = current.preset;
+    }
+    if (mixTransitionEdit && current.preset === 'custom') {
+      mixTransitionEdit.basePreset = current.basePreset;
+    }
+    mixUpdatePresetChips();
     updateMixTransitionLabels();
+    mixSyncSummaries(current);
     if (mixTransitionEdit) {
-      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, settings);
+      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, current);
     }
   }
 
@@ -9867,28 +10279,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (input && output) output.textContent = `${parseInt(input.value, 10) || 0} dB`;
     }
     if (el.mixTrFilter && el.mixTrFilterVal) {
+      const mode = el.mixTransitionFilterMode ? el.mixTransitionFilterMode.value : 'auto';
       const value = parseInt(el.mixTrFilter.value, 10) || 0;
-      el.mixTrFilterVal.textContent = value > 0 ? `${value}%` : 'Preset';
+      el.mixTrFilterVal.textContent = mode === 'off' ? 'Off' : mode === 'sweep' ? `${value || 60}%` : 'Preset';
     }
   }
 
   function readMixTransitionControls() {
-    const valueOf = (node) => Math.max(0, Math.min(18, parseInt(node && node.value, 10) || 0));
+    // Volume-only phase: omit preset/EQ/filter/beatmatch so the stored values stay untouched.
+    const volume = el.mixTransitionVolume ? el.mixTransitionVolume.value : 'overlap';
+    const bars = el.mixTransitionBars
+      ? (window.CanaryMixCore ? window.CanaryMixCore.cleanBars(el.mixTransitionBars.value) : parseInt(el.mixTransitionBars.value, 10) || 4)
+      : 4;
     return {
       enabled: el.mixTransitionEnabled ? !!el.mixTransitionEnabled.checked : true,
-      preset: el.mixTransitionPreset ? el.mixTransitionPreset.value : 'auto',
-      bars: el.mixTransitionBars ? parseInt(el.mixTransitionBars.value, 10) || 8 : 8,
+      volume,
+      bars,
       curve: el.mixTransitionCurve ? el.mixTransitionCurve.value : 'equal',
-      bpmMatch: el.mixTransitionBpm ? !!el.mixTransitionBpm.checked : true,
-      eq: {
-        outLow: valueOf(el.mixTrOutLow),
-        outMid: valueOf(el.mixTrOutMid),
-        outHigh: valueOf(el.mixTrOutHigh),
-        inLow: valueOf(el.mixTrInLow),
-        inMid: valueOf(el.mixTrInMid),
-        inHigh: valueOf(el.mixTrInHigh)
-      },
-      filter: Math.max(0, Math.min(100, parseInt(el.mixTrFilter && el.mixTrFilter.value, 10) || 0)),
       entry: mixTransitionEdit ? mixTransitionEdit.entry : null,
       exit: mixTransitionEdit ? mixTransitionEdit.exit : null
     };
@@ -9898,22 +10305,227 @@ document.addEventListener('DOMContentLoaded', async () => {
     const pl = mixCurrentPlaylist();
     if (!pl || !fromTrack || !toTrack || !el.mixTransitionModal) return;
     mixEnsureTransitions(pl);
-    mixTransitionEdit = { playlistId: pl.id, fromTrack, toTrack };
+    const a = mixGetAnalysis(fromTrack);
+    const b = mixGetAnalysis(toTrack);
     const settings = window.CanaryMixTransitions
       ? (window.CanaryMixTransitions.transitionFor(pl, fromTrack, toTrack) || window.CanaryMixTransitions.makeDefault())
       : {};
+    mixTransitionEdit = { playlistId: pl.id, fromTrack, toTrack, entry: null, exit: null, basePreset: 'fade' };
     if (el.mixTransitionTracks) {
-      el.mixTransitionTracks.innerHTML = `<b>${escapeHtml(fromTrack.title || 'untitled')}</b> → <b>${escapeHtml(toTrack.title || 'next song')}</b>`;
+      el.mixTransitionTracks.innerHTML = `${mixTransitionTrackCard(fromTrack, a, 'from')}`
+        + `<span class="mix-tr-track-arrow" aria-hidden="true">→</span>`
+        + `${mixTransitionTrackCard(toTrack, b, 'to')}`;
+    }
+    if (el.mixTransitionSubtitle) {
+      const basic = !a || a.fallback || !b || b.fallback;
+      el.mixTransitionSubtitle.textContent = basic
+        ? T('One of these songs only supports a standard fade.')
+        : T('Move the outgoing and incoming windows. Bars set the overlap length.');
     }
     syncMixTransitionControls(settings);
     openModal(el.mixTransitionModal);
+    // The dialog animates in; draw again once its final size is known.
+    setTimeout(() => { if (mixTransitionEdit) scheduleMixTransitionRender(); }, 260);
   }
 
   function closeMixTransitionEditor() {
+    stopMixPreview();
+    if (mixTransitionRenderRaf) {
+      cancelAnimationFrame(mixTransitionRenderRaf);
+      mixTransitionRenderRaf = 0;
+    }
     mixTransitionEdit = null;
     mixTransitionWaveState = null;
     mixCueDrag = null;
+    mixOverviewDrag = null;
+    mixOverviewState = null;
     if (el.mixTransitionModal) closeModal(el.mixTransitionModal);
+  }
+
+  function setMixPreviewButton(active, loading) {
+    const btn = el.mixTransitionPreview;
+    if (!btn) return;
+    btn.classList.toggle('loading', !!loading);
+    btn.classList.toggle('active', !!active);
+    btn.disabled = !!loading;
+    const play = btn.querySelector('.mix-preview-play');
+    const stop = btn.querySelector('.mix-preview-stop');
+    if (play) play.classList.toggle('hidden', !!active || !!loading);
+    if (stop) stop.classList.toggle('hidden', !active);
+    btn.setAttribute('aria-label', active ? T('Stop preview') : T('Preview transition'));
+    btn.title = active ? T('Stop preview') : T('Preview transition');
+  }
+
+  async function mixPreviewSource(track) {
+    const params = new URLSearchParams({
+      id: track.id || '',
+      url: track.url || '',
+      platform: track.platform || state.platform || 'youtube',
+      title: track.title || '',
+      artist: track.artist || '',
+      duration: String(track.duration || 0),
+      thumbnail: track.thumbnail || ''
+    });
+    try {
+      const cached = await fetch(`http://127.0.0.1:${state.serverPort}/api/check-cache?id=${encodeURIComponent(track.id || '')}`).then((r) => r.json());
+      if (cached && cached.cached && cached.streamUrl) return cached.streamUrl;
+    } catch (e) {}
+    const info = await fetch(`http://127.0.0.1:${state.serverPort}/api/stream-info?${params.toString()}`).then((r) => r.json());
+    if (info && info.success && info.streamUrl) return info.streamUrl;
+    throw new Error((info && info.error) || T('Could not load this song for preview'));
+  }
+
+  function mixPreviewPlan(settings) {
+    if (!mixTransitionEdit || !window.CanaryMixCore) return null;
+    const volumeSettings = mixVolumeOnlySettings(settings);
+    const fromA = mixGetAnalysis(mixTransitionEdit.fromTrack);
+    const toA = mixGetAnalysis(mixTransitionEdit.toTrack);
+    const durationA = mixTransitionDuration(mixTransitionEdit.fromTrack, fromA);
+    const outRate = (el.nativeAudio && el.nativeAudio.playbackRate) || 1;
+    if (!fromA || !toA || fromA.fallback || toA.fallback) {
+      // Playback uses a short standard fade when either song has no usable analysis.
+      const duration = Math.min(6, Math.max(2, durationA / 4));
+      const entry = mixClampEntry(
+        mixTransitionEdit.toTrack,
+        volumeSettings.entry != null ? volumeSettings.entry : window.CanaryMixCore.entryPoint(toA),
+        duration,
+        Number(toA && toA.duration)
+      );
+      return {
+        v: window.CanaryMixCore.VERSION,
+        fallback: true,
+        preset: 'fade',
+        bars: 0,
+        bpmMatch: false,
+        curve: 'equal',
+        duration,
+        wallDuration: duration,
+        point: Math.max(0, durationA - duration),
+        tailEnd: durationA,
+        end: durationA,
+        curves: window.CanaryMixCore.curvesForPreset('fade'),
+        entry,
+        rate: null,
+        outRate,
+        toTrack: mixTransitionEdit.toTrack
+      };
+    }
+    const plan = window.CanaryMixCore.planTransition({
+      fromAnalysis: fromA,
+      toAnalysis: toA,
+      settings: volumeSettings,
+      end: durationA,
+      playbackRate: outRate
+    });
+    if (!plan) return null;
+    plan.entry = mixClampEntry(
+      mixTransitionEdit.toTrack,
+      volumeSettings.entry != null ? volumeSettings.entry : window.CanaryMixCore.entryPoint(toA),
+      plan.duration,
+      Number(toA && toA.duration)
+    );
+    plan.outRate = outRate;
+    plan.rate = null;
+    if (plan.cut) {
+      // Audition a cut as a short hand-off so the listener can hear the cue.
+      const base = window.CanaryMixCore.resolvePreset(volumeSettings, fromA, toA);
+      const shorten = Math.min(2, Math.max(1, (Number(plan.end) || 0) - (Number(plan.point) || 0)));
+      plan.cut = false;
+      plan.duration = shorten;
+      plan.wallDuration = shorten;
+      plan.point = Math.max(0, Number(plan.point) - shorten / 2);
+      plan.tailEnd = plan.point + shorten;
+      plan.curves = window.CanaryMixCore.curvesForPreset(base, { ...volumeSettings, volume: 'overlap' });
+    }
+    return plan;
+  }
+
+  function restoreMixPreviewKeepRunning() {
+    if (mixPreviewState.prevKeepRunning !== undefined) {
+      audioEngine.keepRunning = mixPreviewState.prevKeepRunning || undefined;
+      mixPreviewState.prevKeepRunning = undefined;
+    }
+  }
+
+  function finishMixPreview(controller) {
+    if (mixPreviewState.controller !== controller) return;
+    const wasPlaying = mixPreviewState.wasPlaying;
+    mixPreviewState.controller = null;
+    mixPreviewState.wasPlaying = false;
+    restoreMixPreviewKeepRunning();
+    setMixPreviewButton(false, false);
+    if (wasPlaying && state.currentTrack) {
+      try { window.playSmooth ? window.playSmooth() : null; } catch (e) {}
+    }
+  }
+
+  function stopMixPreview() {
+    const controller = mixPreviewState.controller;
+    const wasPlaying = mixPreviewState.wasPlaying;
+    mixPreviewState.token++;
+    mixPreviewState.controller = null;
+    mixPreviewState.wasPlaying = false;
+    mixPreviewState.loading = false;
+    if (controller) {
+      try { controller.stop(); } catch (e) {}
+    }
+    restoreMixPreviewKeepRunning();
+    setMixPreviewButton(false, false);
+    if (wasPlaying && state.currentTrack) {
+      try { window.playSmooth ? window.playSmooth() : null; } catch (e) {}
+    }
+  }
+
+  async function toggleMixPreview() {
+    if (!mixTransitionEdit) return;
+    if (mixPreviewState.controller) { stopMixPreview(); return; }
+    if (mixPreviewState.loading) return;
+    if (audioEngine && audioEngine.ctx && audioEngine.ctx.state === 'suspended') {
+      audioEngine.ctx.resume().catch(() => {});
+    }
+    const settings = readMixTransitionControls();
+    const plan = mixPreviewPlan(settings);
+    if (!plan) {
+      showToast(T('Not enough audio to preview this transition'), 'info');
+      return;
+    }
+    const token = ++mixPreviewState.token;
+    mixPreviewState.loading = true;
+    setMixPreviewButton(false, true);
+    try {
+      const [fromUrl, toUrl] = await Promise.all([
+        mixPreviewSource(mixTransitionEdit.fromTrack),
+        mixPreviewSource(mixTransitionEdit.toTrack)
+      ]);
+      if (token !== mixPreviewState.token) return;
+      mixPreviewState.wasPlaying = !!(state.isPlaying && el.nativeAudio && !el.nativeAudio.paused);
+      if (mixPreviewState.wasPlaying && window.pauseSmooth) window.pauseSmooth();
+      // Pausing the main element schedules a context suspend; keep it awake for the audition.
+      if (mixPreviewState.prevKeepRunning === undefined) {
+        mixPreviewState.prevKeepRunning = audioEngine.keepRunning || null;
+        audioEngine.keepRunning = () => true;
+      }
+      const controller = await audioEngine.previewMixTransition({ fromUrl, toUrl, plan });
+      if (token !== mixPreviewState.token) {
+        try { controller.stop(); } catch (e) {}
+        return;
+      }
+      mixPreviewState.controller = controller;
+      mixPreviewState.loading = false;
+      setMixPreviewButton(true, false);
+      controller.done.then(() => finishMixPreview(controller));
+    } catch (err) {
+      if (token !== mixPreviewState.token) return;
+      mixPreviewState.loading = false;
+      const wasPlaying = mixPreviewState.wasPlaying;
+      mixPreviewState.wasPlaying = false;
+      restoreMixPreviewKeepRunning();
+      setMixPreviewButton(false, false);
+      if (wasPlaying && state.currentTrack) {
+        try { window.playSmooth ? window.playSmooth() : null; } catch (e) {}
+      }
+      showToast((err && err.message) || T('Could not preview this transition'), 'error');
+    }
   }
 
   if (el.mixTransitionSave) {
@@ -9926,6 +10538,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         window.CanaryMixTransitions.updateTransition(pl, fromTrack, toTrack, values);
         mixPersist(pl, false);
         updateMixRowStatuses(pl);
+        if (state.currentTrack && isSameTrack(state.currentTrack, fromTrack)) {
+          dropCrossfadePrep();
+          resetMixPlayback();
+        }
       }
       closeMixTransitionEditor();
       showToast(T('Transition saved'), 'success');
@@ -9934,57 +10550,135 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (el.mixTransitionReset) {
     el.mixTransitionReset.addEventListener('click', () => {
       if (!mixTransitionEdit) return;
-      const { fromTrack, toTrack, playlistId } = mixTransitionEdit;
-      const pl = state.playlists.find((p) => p.id === playlistId);
-      if (pl && window.CanaryMixTransitions) {
-        window.CanaryMixTransitions.resetTransition(pl, fromTrack, toTrack);
-        mixPersist(pl, false);
-        updateMixRowStatuses(pl);
-      }
-      closeMixTransitionEditor();
-      showToast(T('Transition reset to Auto'), 'info');
+      const defaults = window.CanaryMixTransitions ? window.CanaryMixTransitions.makeDefault() : {};
+      mixTransitionEdit.entry = null;
+      mixTransitionEdit.exit = null;
+      mixTransitionEdit.basePreset = defaults.basePreset || 'fade';
+      syncMixTransitionControls(defaults);
+      stopMixPreview();
+      showToast(T('Reset. Save to keep it.'), 'info');
     });
   }
   if (el.mixTransitionCancel) el.mixTransitionCancel.addEventListener('click', closeMixTransitionEditor);
+  if (el.mixTransitionClose) el.mixTransitionClose.addEventListener('click', closeMixTransitionEditor);
+  if (el.mixTransitionPreview) el.mixTransitionPreview.addEventListener('click', toggleMixPreview);
   if (el.mixTransitionModal) {
     el.mixTransitionModal.addEventListener('click', (e) => { if (e.target === el.mixTransitionModal) closeMixTransitionEditor(); });
   }
-  [el.mixTrOutLow, el.mixTrOutMid, el.mixTrOutHigh, el.mixTrInLow, el.mixTrInMid, el.mixTrInHigh, el.mixTrFilter].forEach((node) => {
-    if (node) node.addEventListener('input', updateMixTransitionLabels);
-  });
-  [el.mixTransitionPreset, el.mixTransitionBars].forEach((node) => {
-    if (!node) return;
-    node.addEventListener('change', () => {
-      if (!mixTransitionEdit) return;
-      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, readMixTransitionControls());
+  if (el.mixTransitionPresets) {
+    el.mixTransitionPresets.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-preset]');
+      if (chip) mixSetPreset(chip.dataset.preset);
     });
+  }
+
+  const mixAdvancedChanged = () => {
+    if (!mixTransitionEdit) return;
+    mixMarkCustom();
+    // Sliders are the custom mode: mirror that in the row's select without losing the value.
+    const eqValues = [el.mixTrOutLow, el.mixTrOutMid, el.mixTrOutHigh, el.mixTrInLow, el.mixTrInMid, el.mixTrInHigh]
+      .map((node) => parseInt(node && node.value, 10) || 0);
+    if (el.mixTransitionEqMode && el.mixTransitionEqMode.value === 'auto' && eqValues.some((v) => v > 0)) {
+      el.mixTransitionEqMode.value = 'custom';
+    }
+    const filterValue = parseInt(el.mixTrFilter && el.mixTrFilter.value, 10) || 0;
+    if (el.mixTransitionFilterMode && el.mixTransitionFilterMode.value === 'auto' && filterValue > 0) {
+      el.mixTransitionFilterMode.value = 'sweep';
+    }
+    updateMixTransitionLabels();
+    mixSyncSummaries(readMixTransitionControls());
+    scheduleMixTransitionRender();
+    stopMixPreview();
+  };
+
+  const mixModeChanged = () => {
+    if (!mixTransitionEdit) return;
+    const eqMode = el.mixTransitionEqMode ? el.mixTransitionEqMode.value : 'auto';
+    if (eqMode === 'auto') {
+      [el.mixTrOutLow, el.mixTrOutMid, el.mixTrOutHigh, el.mixTrInLow, el.mixTrInMid, el.mixTrInHigh].forEach((node) => {
+        if (node) node.value = '0';
+      });
+    } else if (eqMode === 'bass-swap') {
+      if (el.mixTrOutLow && (parseInt(el.mixTrOutLow.value, 10) || 0) === 0) el.mixTrOutLow.value = '12';
+      if (el.mixTrInLow && (parseInt(el.mixTrInLow.value, 10) || 0) === 0) el.mixTrInLow.value = '12';
+    }
+    const filterMode = el.mixTransitionFilterMode ? el.mixTransitionFilterMode.value : 'auto';
+    if (el.mixTrFilter) {
+      if (filterMode === 'auto') el.mixTrFilter.value = '0';
+      else if (filterMode === 'sweep' && (parseInt(el.mixTrFilter.value, 10) || 0) === 0) el.mixTrFilter.value = '60';
+    }
+    mixAdvancedChanged();
+  };
+
+  [el.mixTransitionVolume, el.mixTransitionCurve].forEach((node) => {
+    if (node) node.addEventListener('change', mixAdvancedChanged);
   });
+  [el.mixTransitionEqMode, el.mixTransitionFilterMode].forEach((node) => {
+    if (node) node.addEventListener('change', mixModeChanged);
+  });
+  [el.mixTrOutLow, el.mixTrOutMid, el.mixTrOutHigh, el.mixTrInLow, el.mixTrInMid, el.mixTrInHigh, el.mixTrFilter].forEach((node) => {
+    if (node) node.addEventListener('input', mixAdvancedChanged);
+  });
+  if (el.mixTransitionBars) {
+    el.mixTransitionBars.addEventListener('change', () => {
+      if (!mixTransitionEdit) return;
+      mixSyncSummaries(readMixTransitionControls());
+      scheduleMixTransitionRender();
+      stopMixPreview();
+    });
+  }
+  if (el.mixTransitionBpm) {
+    el.mixTransitionBpm.addEventListener('change', () => {
+      if (!mixTransitionEdit) return;
+      stopMixPreview();
+    });
+  }
+  if (el.mixTransitionEnabled) {
+    el.mixTransitionEnabled.addEventListener('change', () => {
+      if (!mixTransitionEdit) return;
+      stopMixPreview();
+    });
+  }
 
   if (el.mixTransitionWave) {
     const canvas = el.mixTransitionWave;
-    const setCue = (kind, clientX) => {
+    const setCue = (drag, clientX) => {
       if (!mixTransitionEdit) return;
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width) return;
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      const state = mixTransitionWaveState || { durationA: 180, durationB: 180 };
-      const duration = kind === 'exit' ? state.durationA : state.durationB;
-      let seconds = ratio * duration;
-      const analysis = mixGetAnalysis(kind === 'exit' ? mixTransitionEdit.fromTrack : mixTransitionEdit.toTrack);
-      if (analysis && window.CanaryMixCore) {
-        seconds = window.CanaryMixCore.nearestBeat(seconds, analysis, 'nearest');
+      const seconds = drag.startCue + (clientX - drag.startX) * drag.secondsPerPx;
+      let next = seconds;
+      if (drag.analysis && window.CanaryMixCore) next = window.CanaryMixCore.nearestBeat(next, drag.analysis, 'nearest');
+      const maxStart = Math.max(0, drag.maxStart || 0);
+      if (drag.kind === 'exit') {
+        mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(Math.max(0.25, maxStart), next)) * 1000) / 1000;
+      } else {
+        const clamped = mixClampEntry(mixTransitionEdit.toTrack, next, drag.selectionDuration, drag.duration);
+        mixTransitionEdit.entry = Math.round(Math.max(0, Math.min(clamped, maxStart)) * 1000) / 1000;
       }
-      if (kind === 'exit') mixTransitionEdit.exit = Math.max(0.25, Math.min(Math.max(0.25, duration - 1.5), seconds));
-      else mixTransitionEdit.entry = Math.max(0, Math.min(Math.max(0, duration - 0.5), seconds));
-      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, readMixTransitionControls());
+      scheduleMixTransitionRender();
     };
     canvas.addEventListener('pointerdown', (e) => {
-      if (!mixTransitionEdit) return;
+      if (!mixTransitionEdit || !mixTransitionWaveState) return;
+      try { canvas.focus(); } catch (_) {}
       const rect = canvas.getBoundingClientRect();
-      mixCueDrag = (e.clientY - rect.top) < rect.height / 2 ? 'exit' : 'entry';
+      const kind = (e.clientY - rect.top) < rect.height / 2 ? 'exit' : 'entry';
+      const view = mixTransitionWaveState.view;
+      const current = kind === 'exit'
+        ? (mixTransitionEdit.exit != null ? mixTransitionEdit.exit : view.plan.point)
+        : (mixTransitionEdit.entry != null ? mixTransitionEdit.entry : (view.plan.entry || 0));
+      const trackDuration = kind === 'exit' ? view.from.duration : view.to.duration;
+      const selectionDuration = Math.max(0, view.tail || 0);
+      mixCueDrag = {
+        kind,
+        startX: e.clientX,
+        startCue: current,
+        secondsPerPx: view.window.duration / Math.max(1, mixTransitionWaveState.usable),
+        duration: trackDuration,
+        selectionDuration,
+        maxStart: Math.max(0, trackDuration - selectionDuration),
+        analysis: kind === 'exit' ? view.from.analysis : view.to.analysis
+      };
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       e.preventDefault();
-      setCue(mixCueDrag, e.clientX);
     });
     canvas.addEventListener('pointermove', (e) => {
       if (!mixCueDrag) return;
@@ -9995,6 +10689,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!mixCueDrag) return;
       mixCueDrag = null;
       try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+      stopMixPreview();
     };
     canvas.addEventListener('pointerup', endCueDrag);
     canvas.addEventListener('pointercancel', endCueDrag);
@@ -10003,9 +10698,100 @@ document.addEventListener('DOMContentLoaded', async () => {
       const rect = canvas.getBoundingClientRect();
       if ((e.clientY - rect.top) < rect.height / 2) mixTransitionEdit.exit = null;
       else mixTransitionEdit.entry = null;
-      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, readMixTransitionControls());
+      scheduleMixTransitionRender();
+      stopMixPreview();
+    });
+    canvas.addEventListener('keydown', (e) => {
+      if (!mixTransitionEdit || !mixTransitionWaveState) return;
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault();
+      e.stopPropagation();
+      const kind = e.shiftKey ? 'entry' : 'exit';
+      const view = mixTransitionWaveState.view;
+      const step = e.altKey ? 0.1 : 0.25;
+      const dir = e.key === 'ArrowRight' ? 1 : -1;
+      const current = kind === 'exit'
+        ? (mixTransitionEdit.exit != null ? mixTransitionEdit.exit : view.plan.point)
+        : (mixTransitionEdit.entry != null ? mixTransitionEdit.entry : (view.plan.entry || 0));
+      let next = current + dir * step;
+      const analysis = kind === 'exit' ? view.from.analysis : view.to.analysis;
+      if (analysis && window.CanaryMixCore) next = window.CanaryMixCore.nearestBeat(next, analysis, 'nearest');
+      const duration = kind === 'exit' ? view.from.duration : view.to.duration;
+      const selectionDuration = Math.max(0, view.tail || 0);
+      const maxStart = Math.max(0, duration - selectionDuration);
+      if (kind === 'exit') {
+        mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(Math.max(0.25, maxStart), next)) * 1000) / 1000;
+      } else {
+        const clamped = mixClampEntry(mixTransitionEdit.toTrack, next, selectionDuration, duration);
+        mixTransitionEdit.entry = Math.round(Math.max(0, Math.min(clamped, maxStart)) * 1000) / 1000;
+      }
+      scheduleMixTransitionRender();
+      stopMixPreview();
     });
   }
+
+  const attachMixOverviewDrag = (canvas, key, kind) => {
+    if (!canvas) return;
+    const setFromClientX = (drag, clientX) => {
+      if (!mixTransitionEdit) return;
+      let next = drag.startCue + (clientX - drag.startX) * drag.secondsPerPx;
+      if (drag.analysis && window.CanaryMixCore) next = window.CanaryMixCore.nearestBeat(next, drag.analysis, 'nearest');
+      next = Math.max(0, Math.min(drag.maxStart, next));
+      if (kind === 'exit') {
+        mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(Math.max(0.25, drag.maxStart), next)) * 1000) / 1000;
+      } else {
+        const clamped = mixClampEntry(mixTransitionEdit.toTrack, next, drag.selectionDuration, drag.trackDuration);
+        mixTransitionEdit.entry = Math.round(Math.max(0, Math.min(clamped, drag.maxStart)) * 1000) / 1000;
+      }
+      scheduleMixTransitionRender();
+    };
+
+    canvas.addEventListener('pointerdown', (e) => {
+      if (!mixTransitionEdit || !mixOverviewState || !mixOverviewState[key]) return;
+      try { canvas.focus(); } catch (_) {}
+      const state = mixOverviewState[key];
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width) return;
+      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const clicked = ratio * state.duration;
+      const inside = clicked >= state.selection.start - 0.01 && clicked <= state.selection.end + 0.01;
+      const maxStart = Math.max(0, state.duration - state.selectionDuration);
+      let startCue = inside ? state.selection.start : Math.max(0, Math.min(maxStart, clicked));
+      if (!inside) {
+        if (kind === 'exit') mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(Math.max(0.25, maxStart), startCue)) * 1000) / 1000;
+        else mixTransitionEdit.entry = Math.round(mixClampEntry(mixTransitionEdit.toTrack, startCue, state.selectionDuration, state.duration) * 1000) / 1000;
+        startCue = kind === 'exit' ? mixTransitionEdit.exit : mixTransitionEdit.entry;
+        scheduleMixTransitionRender();
+      }
+      mixOverviewDrag = {
+        startX: e.clientX,
+        startCue,
+        secondsPerPx: state.duration / Math.max(1, rect.width),
+        maxStart,
+        selectionDuration: state.selectionDuration,
+        trackDuration: state.duration,
+        analysis: state.analysis
+      };
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      e.preventDefault();
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!mixOverviewDrag) return;
+      e.preventDefault();
+      setFromClientX(mixOverviewDrag, e.clientX);
+    });
+    const endDrag = (e) => {
+      if (!mixOverviewDrag) return;
+      mixOverviewDrag = null;
+      try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
+      stopMixPreview();
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+  };
+
+  attachMixOverviewDrag(el.mixTransitionOutOverview, 'out', 'exit');
+  attachMixOverviewDrag(el.mixTransitionInOverview, 'in', 'entry');
 
   function renderTracks(container, tracks, context = 'search') {
     if (!container) return;

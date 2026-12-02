@@ -18,6 +18,22 @@ test('the playlist carries a strict Mix preparation gate and a progress panel', 
   assert.match(html, /id="mix-prep-cache"/);
   assert.match(html, /id="mix-transition-modal"/);
   assert.match(html, /id="mix-transition-preset"/);
+  assert.match(html, /id="mix-transition-presets"/);
+  assert.match(html, /id="mix-transition-preview"/);
+  assert.match(html, /id="mix-transition-volume"/);
+  assert.match(html, /id="mix-transition-eq-mode"/);
+  assert.match(html, /id="mix-transition-filter-mode"/);
+  assert.match(html, /id="mix-transition-bars-label"/);
+  assert.match(html, /id="mix-transition-out-overview"/);
+  assert.match(html, /id="mix-transition-in-overview"/);
+  assert.match(html, /id="mix-tr-eq-summary"/);
+  assert.match(html, /<option value="16">16 bars<\/option>/);
+  assert.doesNotMatch(html, /<option value="32">32 bars<\/option>/);
+  // volume-only phase: the other feature rows are present but disabled
+  assert.match(html, /id="mix-transition-presets"[^>]*class="[^"]*hidden|class="[^"]*hidden[^"]*"[^>]*id="mix-transition-presets"/);
+  assert.match(html, /class="mix-tr-row hidden" id="mix-tr-eq-row"/);
+  assert.match(html, /class="mix-tr-row hidden" id="mix-tr-filter-row"/);
+  assert.match(html, /id="mix-tr-bpm-row"/);
   assert.match(html, /id="mix-transition-enabled"/);
   assert.match(html, /id="mix-transition-curve"/);
   assert.match(html, /id="mix-tr-out-low"/);
@@ -42,9 +58,21 @@ test('the renderer enforces strict gating and processes only unprocessed unique 
   assert.match(app, /cacheMixTrack/);
   assert.match(app, /cacheOnly/);
   assert.match(app, /resetTransitionForSeek/);
-  assert.match(app, /prepareCrossfade\(cur, end, mixPlan, true\)/);
+  assert.match(app, /prepareCrossfade\(cur, mixPlan\.tailEnd/);
   assert.match(app, /xfade\.entrySeek/);
   assert.match(app, /mixTransitionWaveState/);
+  assert.match(app, /transitionView/);
+  assert.match(app, /renderMixTransitionOverviews/);
+  assert.match(app, /mix-transition-out-overview/);
+  assert.match(app, /mix-transition-in-overview/);
+  assert.match(app, /toggleMixPreview/);
+  assert.match(app, /mixSetPreset/);
+  assert.match(app, /mixMarkCustom/);
+  assert.match(app, /plan\.cut/);
+  assert.match(app, /tailEnd/);
+  assert.match(app, /function currentMixLookahead/);
+  assert.match(app, /function finishCutCrossfade/);
+  assert.match(app, /mixPlan\.cut \? 1/);
   assert.match(app, /delete compact\.beats/);
 });
 
@@ -59,6 +87,8 @@ test('playback asks the audio engine for a per-deck Mix transition', () => {
   assert.match(app, /ensureTailDeck/);
   assert.match(engine, /ensureTailDeck\(element\)/);
   assert.match(engine, /startMixTransition\(plan\)/);
+  assert.match(engine, /previewMixTransition\(\{ fromUrl, toUrl, plan \}/);
+  assert.match(engine, /list\.length - 1/);
   assert.match(engine, /this\.mixLow\.connect\(this\.mixMid\)/);
   assert.match(engine, /this\.tailLp\.connect\(this\.tailGain\)/);
 });

@@ -8,7 +8,14 @@
   'use strict';
 
   const VERSION = 1;
-  const PRESETS = ['auto', 'fade', 'rise', 'blend'];
+  const DEFAULT_BARS = 4;
+  const BARS = [2, 4, 8, 16];
+  const PRESETS = ['auto', 'fade', 'rise', 'blend', 'custom'];
+  const BUILTIN_PRESETS = ['fade', 'rise', 'blend'];
+  const VOLUME_MODES = ['overlap', 'cut'];
+  const EQ_MODES = ['auto', 'bass-swap', 'off', 'custom'];
+  const FILTER_MODES = ['auto', 'sweep', 'off'];
+  const CURVES = ['equal', 'linear', 'smooth'];
   const NEUTRAL = { volume: [1, 1], low: [0, 0], mid: [0, 0], high: [0, 0], hp: [20, 20], lp: [20000, 20000] };
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -18,8 +25,24 @@
   };
   const finite = (v, fallback = 0) => (Number.isFinite(Number(v)) ? Number(v) : fallback);
 
+  // This phase exposes 2/4/8/16 bars only. Older 32-bar (or 1-bar) settings snap to the nearest one.
+  function cleanBars(value) {
+    const n = Math.round(finite(value, DEFAULT_BARS));
+    return BARS.reduce((best, bars) => (Math.abs(bars - n) < Math.abs(best - n) ? bars : best), DEFAULT_BARS);
+  }
+
   function presetName(value) {
     return PRESETS.includes(value) ? value : 'auto';
+  }
+
+  function builtinName(value) {
+    return BUILTIN_PRESETS.includes(value) ? value : 'fade';
+  }
+
+  function hasEqValues(eq) {
+    const e = eq && typeof eq === 'object' ? eq : {};
+    return ['outLow', 'outMid', 'outHigh', 'inLow', 'inMid', 'inHigh']
+      .some((key) => e[key] != null && Number(e[key]) > 0);
   }
 
   function normalizeSettings(settings) {
@@ -27,11 +50,27 @@
     const eq = s.eq && typeof s.eq === 'object' ? s.eq : {};
     const cleanDb = (v) => (v == null ? null : round(clamp(finite(v), 0, 18), 1));
     const cleanTime = (v) => (v == null || v === '' ? null : (Number.isFinite(Number(v)) && Number(v) >= 0 ? round(Number(v), 3) : null));
+    const preset = presetName(s.preset);
+    const filter = s.filter == null ? 0 : round(clamp(finite(s.filter), 0, 100), 0);
+    const hasEq = hasEqValues(eq);
+    const eqMode = EQ_MODES.includes(s.eqMode) && !(s.eqMode === 'auto' && hasEq)
+      ? s.eqMode
+      : (hasEq ? 'custom' : 'auto');
+    const filterMode = FILTER_MODES.includes(s.filterMode) && !(s.filterMode === 'auto' && filter > 0)
+      ? s.filterMode
+      : (filter > 0 ? 'sweep' : 'auto');
     return {
-      preset: presetName(s.preset),
-      bars: clamp(Math.round(finite(s.bars, 8)), 1, 32),
+      preset,
+      // Custom inherits the shape of the preset it was edited from.
+      basePreset: BUILTIN_PRESETS.includes(preset)
+        ? preset
+        : (BUILTIN_PRESETS.includes(s.basePreset) ? s.basePreset : 'fade'),
+      volume: VOLUME_MODES.includes(s.volume) ? s.volume : 'overlap',
+      bars: cleanBars(s.bars),
       bpmMatch: s.bpmMatch !== false,
-      curve: ['equal', 'linear', 'smooth'].includes(s.curve) ? s.curve : 'equal',
+      curve: CURVES.includes(s.curve) ? s.curve : 'equal',
+      eqMode,
+      filterMode,
       eq: {
         outLow: cleanDb(eq.outLow),
         outMid: cleanDb(eq.outMid),
@@ -40,7 +79,7 @@
         inMid: cleanDb(eq.inMid),
         inHigh: cleanDb(eq.inHigh)
       },
-      filter: s.filter == null ? null : round(clamp(finite(s.filter), 0, 100), 0),
+      filter,
       entry: cleanTime(s.entry),
       exit: cleanTime(s.exit)
     };
@@ -82,8 +121,16 @@
     return round(from * Math.pow(to / from, x), 1);
   }
 
+  function applySweep(curves, amount) {
+    const x = clamp(finite(amount), 0, 100) / 100;
+    const lpEnd = 20000 * Math.pow(0.02, x); // 20 kHz -> 400 Hz
+    const hpStart = 20 * Math.pow(100, x);   // 20 Hz -> 2 kHz
+    curves.out.lp = [20000, round(lpEnd, 1)];
+    curves.in.hp = [round(hpStart, 1), 20];
+  }
+
   function curvesForPreset(preset, adjustments) {
-    const name = presetName(preset);
+    const name = builtinName(preset);
     let curves;
     if (name === 'rise') {
       curves = {
@@ -101,14 +148,35 @@
         in: { ...NEUTRAL, volume: [0, 1] }
       };
     }
+
     const a = adjustments && typeof adjustments === 'object' ? adjustments : {};
     const eq = a.eq && typeof a.eq === 'object' ? a.eq : {};
+    const hasEq = hasEqValues(eq);
+    const eqMode = EQ_MODES.includes(a.eqMode) && !(a.eqMode === 'auto' && hasEq)
+      ? a.eqMode
+      : (hasEq ? 'custom' : 'auto');
     const cut = (v) => -clamp(finite(v), 0, 18);
-    // All-zero EQ/filter means "use the preset's own shape", not "flatten it". A custom value applies
-    // the whole band set, so a user can still deliberately zero a band while cutting another.
-    const hasEq = ['outLow', 'outMid', 'outHigh', 'inLow', 'inMid', 'inHigh']
-      .some((key) => eq[key] != null && Number(eq[key]) > 0);
-    if (hasEq) {
+
+    if (a.volume === 'cut') {
+      // The app stops the outgoing deck at the cue; these are only a safe fallback.
+      curves.out.volume = [1, 0];
+      curves.in.volume = [0, 1];
+    }
+
+    if (eqMode === 'off') {
+      curves.out.low = [0, 0];
+      curves.out.mid = [0, 0];
+      curves.out.high = [0, 0];
+      curves.in.low = [0, 0];
+      curves.in.mid = [0, 0];
+      curves.in.high = [0, 0];
+    } else if (eqMode === 'bass-swap') {
+      // Outgoing bass leaves over the first half; incoming bass returns over the second half.
+      const outCut = Number(eq.outLow) > 0 ? Number(eq.outLow) : 12;
+      const inCut = Number(eq.inLow) > 0 ? Number(eq.inLow) : 12;
+      curves.out.low = [0, -outCut, -outCut];
+      curves.in.low = [-inCut, -inCut, 0];
+    } else if (eqMode === 'custom') {
       curves.out.low = [0, cut(eq.outLow)];
       curves.out.mid = [0, cut(eq.outMid)];
       curves.out.high = [0, cut(eq.outHigh)];
@@ -116,12 +184,16 @@
       curves.in.mid = [cut(eq.inMid), 0];
       curves.in.high = [cut(eq.inHigh), 0];
     }
-    if (a.filter != null && Number(a.filter) > 0) {
-      const amount = clamp(finite(a.filter), 0, 100) / 100;
-      const lpEnd = 20000 * Math.pow(0.02, amount); // 20 kHz -> 400 Hz
-      const hpStart = 20 * Math.pow(100, amount);   // 20 Hz -> 2 kHz
-      curves.out.lp = [20000, round(lpEnd, 1)];
-      curves.in.hp = [round(hpStart, 1), 20];
+
+    const hasFilter = Number(a.filter) > 0;
+    const filterMode = FILTER_MODES.includes(a.filterMode) && !(a.filterMode === 'auto' && hasFilter)
+      ? a.filterMode
+      : (hasFilter ? 'sweep' : 'auto');
+    if (filterMode === 'off') {
+      curves.out.lp = [20000, 20000];
+      curves.in.hp = [20, 20];
+    } else if (filterMode === 'sweep') {
+      applySweep(curves, Number(a.filter) > 0 ? Number(a.filter) : 60);
     }
     return curves;
   }
@@ -138,6 +210,23 @@
       if (ratio < 0.94 || ratio > 1.06) return 'rise';
     }
     return 'blend';
+  }
+
+  // The preset a Custom transition is built on: Auto freezes whatever Auto would pick now.
+  function resolvePreset(settings, fromAnalysis, toAnalysis) {
+    const s = normalizeSettings(settings);
+    if (s.preset === 'custom') return s.basePreset;
+    if (s.preset === 'auto') return choosePreset(fromAnalysis, toAnalysis);
+    return s.preset;
+  }
+
+  function hasCustomOverride(settings) {
+    const s = normalizeSettings(settings);
+    if (s.preset === 'custom') return true;
+    if (s.volume === 'cut') return true;
+    if (s.eqMode !== 'auto') return true;
+    if (s.filterMode !== 'auto') return true;
+    return false;
   }
 
   function beatGrid(analysis) {
@@ -178,37 +267,77 @@
     return round(beat, 3);
   }
 
-  function transitionDuration(fromAnalysis, bars = 8, playbackRate = 1, fallbackBpm = 120) {
-    const bpm = finite(fromAnalysis && fromAnalysis.bpm, fallbackBpm) * (finite(playbackRate, 1) || 1);
-    const safeBpm = bpm > 0 ? bpm : fallbackBpm;
-    return round(clamp((60 / safeBpm) * 4 * clamp(Math.round(bars), 1, 32), 2, 30), 2);
+  // Align to a bar (four beats by default) rather than to a single beat.
+  function nearestBar(time, analysis, beatsPerBar = 4, direction = 'nearest') {
+    const grid = beatGrid(analysis);
+    const t = finite(time);
+    if (!grid) return round(t, 3);
+    const step = grid.period * Math.max(1, Math.round(beatsPerBar) || 4);
+    const offset = finite(analysis.beatOffset, grid.offset);
+    const n = Math.round((t - offset) / step);
+    let bar = offset + n * step;
+    if (direction === 'before' && bar > t + 0.001) bar -= step;
+    if (direction === 'after' && bar < t - 0.001) bar += step;
+    return round(bar, 3);
   }
 
-  // end: the outgoing song's real/trim end in seconds. point: where its tail starts.
+  function transitionDuration(fromAnalysis, bars = DEFAULT_BARS, playbackRate = 1, fallbackBpm = 120) {
+    const bpm = finite(fromAnalysis && fromAnalysis.bpm, fallbackBpm) * (finite(playbackRate, 1) || 1);
+    const safeBpm = bpm > 0 ? bpm : fallbackBpm;
+    return round(clamp((60 / safeBpm) * 4 * cleanBars(bars), 2, 120), 2);
+  }
+
+  // end: the outgoing song's real/trim end. The selected outgoing window is [point, tailEnd].
+  // Bars always define the window length; a manual cue only moves the window, it never stretches it
+  // to the end of the song.
   function planTransition({ fromAnalysis, toAnalysis, settings, end, playbackRate = 1 } = {}) {
     const opts = normalizeSettings(settings);
-    const durationWanted = transitionDuration(fromAnalysis, opts.bars, playbackRate);
     const endTime = finite(end);
     if (!(endTime > 2)) return null;
+    const rate = Math.max(0.25, finite(playbackRate, 1) || 1);
+    const chosen = opts.preset === 'auto' ? choosePreset(fromAnalysis, toAnalysis) : opts.preset;
+    const base = opts.preset === 'custom' ? opts.basePreset : chosen;
+    const curves = curvesForPreset(base, { ...opts, basePreset: base });
     let point;
-    if (opts.exit != null && Number.isFinite(Number(opts.exit))) {
-      // A manually dragged outgoing cue wins over the bar calculation. Keep a little tail to crossfade.
-      point = round(clamp(Number(opts.exit), 0.25, endTime - 1.5), 3);
+    let duration;
+    let tailEnd;
+
+    if (opts.volume === 'cut') {
+      point = opts.exit != null && Number.isFinite(Number(opts.exit))
+        ? round(clamp(Number(opts.exit), 0.25, Math.max(0.25, endTime - 0.05)), 3)
+        : round(Math.max(0.25, endTime - 0.05), 3);
+      duration = 0;
+      tailEnd = point;
     } else {
-      point = round(endTime - durationWanted, 3);
-      if (point <= 0.25) return null;
-      // Put the hand-off on a beat when the outgoing grid is known; the incoming deck is started from
-      // its own first beat (or its natural start) and the overlap length follows that beat.
-      if (fromAnalysis && !fromAnalysis.fallback && finite(fromAnalysis.bpm) > 0) {
-        point = nearestBeat(point, fromAnalysis, 'before');
+      const durationWanted = transitionDuration(fromAnalysis, opts.bars, rate);
+      if (!(durationWanted > 0) || durationWanted > endTime - 0.5) return null;
+      const maxStart = Math.max(0.25, round(endTime - durationWanted, 3));
+      if (opts.exit != null && Number.isFinite(Number(opts.exit))) {
+        // A manual outgoing cue moves the selection anywhere inside the song.
+        point = round(clamp(Number(opts.exit), 0.25, maxStart), 3);
+      } else {
+        point = maxStart;
+        // Default to the last bars, on a beat when the outgoing grid is known.
+        if (fromAnalysis && !fromAnalysis.fallback && finite(fromAnalysis.bpm) > 0) {
+          point = nearestBeat(maxStart, fromAnalysis, 'before');
+          point = round(clamp(point, 0.25, maxStart), 3);
+        }
       }
+      duration = durationWanted;
+      tailEnd = round(Math.min(endTime, point + duration), 3);
+      duration = round(tailEnd - point, 3);
+      if (!(duration >= 1.5)) return null;
     }
-    const duration = round(endTime - point, 3);
-    if (!(duration >= 1.5)) return null;
-    const preset = opts.preset === 'auto' ? choosePreset(fromAnalysis, toAnalysis) : opts.preset;
+
     return {
       v: VERSION,
-      preset,
+      preset: opts.preset === 'custom' ? 'custom' : chosen,
+      basePreset: base,
+      resolvedPreset: chosen,
+      volume: opts.volume,
+      cut: opts.volume === 'cut',
+      eqMode: opts.eqMode,
+      filterMode: opts.filterMode,
       bars: opts.bars,
       bpmMatch: opts.bpmMatch,
       curve: opts.curve,
@@ -216,10 +345,11 @@
       exit: opts.exit,
       duration,
       // song seconds -> wall-clock seconds while the outgoing deck runs at playbackRate
-      wallDuration: round(duration / Math.max(0.25, finite(playbackRate, 1) || 1), 3),
+      wallDuration: round(duration / rate, 3),
       point,
+      tailEnd,
       end: endTime,
-      curves: curvesForPreset(preset, { eq: opts.eq, filter: opts.filter }),
+      curves,
       from: fromAnalysis || null,
       to: toAnalysis || null
     };
@@ -232,13 +362,25 @@
     if (!grid) return round(fallback, 3);
     const introEnd = finite(analysis.introEnd);
     const candidate = introEnd > 0.5 ? introEnd : grid.offset;
+    if (Number(analysis.bpmConfidence) >= 0.5) {
+      return nearestBar(candidate, analysis, 4, 'after');
+    }
     return nearestBeat(candidate, analysis, 'after');
+  }
+
+  // Normalize half/double-time detections into one usable range before matching tempos.
+  function normalizeBpm(value) {
+    let bpm = finite(value);
+    if (!(bpm > 0)) return 0;
+    while (bpm < 70) bpm *= 2;
+    while (bpm > 180) bpm /= 2;
+    return round(bpm, 2);
   }
 
   // A safe playback rate for the incoming deck when it should meet the outgoing tempo.
   function matchedRate(fromAnalysis, toAnalysis, baseRate = 1) {
-    const fromBpm = finite(fromAnalysis && fromAnalysis.bpm);
-    const toBpm = finite(toAnalysis && toAnalysis.bpm);
+    const fromBpm = normalizeBpm(fromAnalysis && fromAnalysis.bpm);
+    const toBpm = normalizeBpm(toAnalysis && toAnalysis.bpm);
     const base = finite(baseRate, 1) || 1;
     if (!(fromBpm > 0) || !(toBpm > 0)) return base;
     const rate = base * (fromBpm / toBpm);
@@ -251,18 +393,125 @@
       case 'rise': return 'Rise';
       case 'blend': return 'Blend';
       case 'fade': return 'Fade';
+      case 'custom': return 'Custom';
       default: return 'Auto';
     }
   }
 
+  // Everything the transition canvas needs, in one pure value. x is seconds relative to the hand-off:
+  // the outgoing tail runs from 0 to `tail`, the incoming deck starts at 0.
+  function transitionView({
+    fromTrack, toTrack, fromAnalysis, toAnalysis, settings, end, playbackRate = 1,
+    fromPeaks, toPeaks, preRoll, postRoll
+  } = {}) {
+    const opts = normalizeSettings(settings);
+    const plan = planTransition({ fromAnalysis, toAnalysis, settings: opts, end, playbackRate });
+    if (!plan) return null;
+    // Playback uses a short standard fade when either song has no usable analysis; show the same thing.
+    if (!fromAnalysis || !toAnalysis || fromAnalysis.fallback || toAnalysis.fallback) {
+      const duration = Math.min(6, Math.max(2, plan.end / 4));
+      plan.duration = duration;
+      plan.wallDuration = duration;
+      plan.point = Math.max(0, plan.end - duration);
+      plan.tailEnd = plan.end;
+      plan.cut = false;
+      plan.fallback = true;
+      plan.preset = 'fade';
+      plan.curves = curvesForPreset('fade');
+    }
+    // Show the same entry the player will use when the cue is Auto.
+    if (plan.entry == null) plan.entry = entryPoint(toAnalysis);
+
+    const tail = plan.cut ? 0 : Math.max(0, plan.tailEnd - plan.point);
+    const span = tail > 0 ? tail : 6;
+    const pre = Math.max(1.5, Math.min(12, Number.isFinite(preRoll) ? preRoll : span));
+    const post = Math.max(1.5, Math.min(12, Number.isFinite(postRoll) ? postRoll : span));
+    const window = { start: -pre, end: tail + post, duration: pre + tail + post };
+
+    const durationA = Math.max(1, Number(fromAnalysis && fromAnalysis.duration) || Number(fromTrack && fromTrack.duration) || 180);
+    const durationB = Math.max(1, Number(toAnalysis && toAnalysis.duration) || Number(toTrack && toTrack.duration) || 180);
+    const peaksA = Array.isArray(fromPeaks) && fromPeaks.length
+      ? fromPeaks
+      : (fromAnalysis && Array.isArray(fromAnalysis.peaks) ? fromAnalysis.peaks : []);
+    const peaksB = Array.isArray(toPeaks) && toPeaks.length
+      ? toPeaks
+      : (toAnalysis && Array.isArray(toAnalysis.peaks) ? toAnalysis.peaks : []);
+
+    const bars = [];
+    const grid = beatGrid(fromAnalysis);
+    if (grid) {
+      const barLen = grid.period * 4;
+      const offset = finite(fromAnalysis.beatOffset, grid.offset);
+      const startAt = plan.point + window.start;
+      let n = Math.ceil((startAt - offset) / barLen - 1e-6);
+      let t = offset + n * barLen - plan.point;
+      for (; t <= window.end + 0.001 && bars.length < 256; t += barLen) {
+        const beats = [];
+        for (let k = 0; k < 4; k++) {
+          const beat = t + k * grid.period;
+          if (beat >= window.start - 0.001 && beat <= window.end + 0.001) beats.push(round(beat, 3));
+        }
+        bars.push({ time: round(t, 3), beats });
+      }
+    }
+
+    return {
+      plan,
+      settings: opts,
+      tail,
+      pre,
+      post,
+      window,
+      from: {
+        track: fromTrack || null,
+        analysis: fromAnalysis || null,
+        duration: durationA,
+        peaks: peaksA,
+        activeStart: -pre,
+        activeEnd: tail,
+        trackStart: plan.point - pre
+      },
+      to: {
+        track: toTrack || null,
+        analysis: toAnalysis || null,
+        duration: durationB,
+        peaks: peaksB,
+        activeStart: 0,
+        activeEnd: tail + post,
+        trackStart: plan.entry != null ? Number(plan.entry) : 0
+      },
+      cues: { exit: 0, entry: 0, end: tail },
+      bars,
+      label: plan.cut ? 'Cut' : (plan.fallback ? 'Standard fade' : `${opts.bars} bars`),
+      selection: {
+        outgoing: { start: plan.point, end: plan.cut ? plan.point : plan.tailEnd },
+        incoming: {
+          start: plan.entry != null ? Number(plan.entry) : 0,
+          end: (plan.entry != null ? Number(plan.entry) : 0) + tail
+        }
+      }
+    };
+  }
+
   return {
     VERSION,
+    DEFAULT_BARS,
+    BARS,
     PRESETS,
+    BUILTIN_PRESETS,
+    VOLUME_MODES,
+    EQ_MODES,
+    FILTER_MODES,
+    CURVES,
     NEUTRAL,
+    cleanBars,
     normalizeSettings,
     presetName,
     presetList: () => PRESETS.slice(),
     describePreset,
+    hasEqValues,
+    resolvePreset,
+    hasCustomOverride,
     camelotParts,
     keyCompatible,
     volumeCurve,
@@ -272,9 +521,12 @@
     choosePreset,
     beatGrid,
     nearestBeat,
+    nearestBar,
     transitionDuration,
     planTransition,
     entryPoint,
-    matchedRate
+    normalizeBpm,
+    matchedRate,
+    transitionView
   };
 });
