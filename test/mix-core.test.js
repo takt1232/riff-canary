@@ -183,19 +183,42 @@ test('center bass swap uses a staged low-band curve', () => {
   assert.deepStrictEqual(off.out.lp, [20000, 20000]);
 });
 
-test('cut transitions keep the exit cue without an overlap', () => {
-  const plan = C.planTransition({
-    fromAnalysis: analysis(128),
-    toAnalysis: analysis(126),
-    settings: { volume: 'cut', exit: 170 },
-    end: 200
-  });
-  assert.ok(plan);
-  assert.strictEqual(plan.cut, true);
-  assert.strictEqual(plan.point, 170);
-  assert.strictEqual(plan.tailEnd, 170);
-  assert.strictEqual(plan.duration, 0);
-  assert.strictEqual(plan.wallDuration, 0);
+test('volume presets provide time-stamped gains and migrate old modes', () => {
+  const overlap = C.volumeCurvePoints('overlap');
+  assert.strictEqual(overlap.out[0].gain, 1);
+  assert.strictEqual(overlap.out[overlap.out.length - 1].gain, 0);
+  assert.strictEqual(overlap.in[0].gain, 0);
+  assert.strictEqual(overlap.in[overlap.in.length - 1].gain, 1);
+
+  for (const preset of C.VOLUME_PRESETS) {
+    const points = C.volumeCurvePoints(preset.id, C.defaultVolumeCustom('overlap'));
+    assert.strictEqual(points.out[0].gain, 1, `${preset.id} should start the outgoing at full volume`);
+    assert.strictEqual(points.out[points.out.length - 1].gain, 0, `${preset.id} should end the outgoing at silence`);
+    assert.strictEqual(
+      points.in[0].gain,
+      preset.id === 'cut-in-fade-out' ? 1 : 0,
+      `${preset.id} should start the incoming at the expected level`
+    );
+    assert.strictEqual(points.in[points.in.length - 1].gain, 1, `${preset.id} should end the incoming at full volume`);
+  }
+
+  const center = C.volumeCurvePoints('center-cut');
+  assert.ok(center.out.some((point) => point.at === 0.5 && point.gain === 0));
+  assert.ok(center.in.some((point) => point.at === 0.5 && point.gain === 1));
+
+  assert.strictEqual(C.volumePresetId('cut'), 'center-cut');
+  assert.strictEqual(C.volumePresetId('overlap'), 'overlap');
+  assert.strictEqual(C.volumePresetId('smooth-crossfade'), 'smooth-crossfade');
+  assert.strictEqual(C.volumePresetLabel('center-cut'), 'Center cut');
+
+  const custom = C.normalizeVolumeCustom({
+    out: [1, 1, 0, 0, 0],
+    in: [0, 0, 0, 1, 1]
+  }, 'overlap');
+  assert.deepStrictEqual(custom.out, [1, 1, 0, 0, 0]);
+  const settings = C.normalizeSettings({ volume: 'custom', volumeCustom: custom });
+  assert.strictEqual(settings.volume, 'custom');
+  assert.deepStrictEqual(settings.volumeCustom.in, [0, 0, 0, 1, 1]);
 });
 
 test('the transition view shows the short standard fade used without analysis', () => {

@@ -12,7 +12,19 @@
   const BARS = [2, 4, 8, 16];
   const PRESETS = ['auto', 'fade', 'rise', 'blend', 'custom'];
   const BUILTIN_PRESETS = ['fade', 'rise', 'blend'];
-  const VOLUME_MODES = ['overlap', 'cut'];
+  const VOLUME_PRESETS = [
+    { id: 'custom', label: 'Custom' },
+    { id: 'smooth-crossfade', label: 'Smooth crossfade' },
+    { id: 'overlap', label: 'Overlap' },
+    { id: 'fade-in-fade-out', label: 'Fade in fade out' },
+    { id: 'cut-in-fade-out', label: 'Cut in fade out' },
+    { id: 'fade-in-cut-out', label: 'Fade in cut out' },
+    { id: 'center-cut', label: 'Center cut' },
+    { id: 'crossfade', label: 'Crossfade' },
+    { id: 'fade-in-fast-out', label: 'Fade in fast out' }
+  ];
+  const VOLUME_PRESET_IDS = VOLUME_PRESETS.map((preset) => preset.id);
+  const CUSTOM_STEPS = [0, 0.25, 0.5, 0.75, 1];
   const EQ_MODES = ['auto', 'bass-swap', 'off', 'custom'];
   const FILTER_MODES = ['auto', 'sweep', 'off'];
   const CURVES = ['equal', 'linear', 'smooth'];
@@ -29,6 +41,133 @@
   function cleanBars(value) {
     const n = Math.round(finite(value, DEFAULT_BARS));
     return BARS.reduce((best, bars) => (Math.abs(bars - n) < Math.abs(best - n) ? bars : best), DEFAULT_BARS);
+  }
+
+  function volumePresetId(value, legacyCurve) {
+    if (VOLUME_PRESET_IDS.includes(value)) return value;
+    if (value === 'cut') return 'center-cut';
+    if (legacyCurve === 'smooth') return 'smooth-crossfade';
+    if (legacyCurve === 'linear') return 'fade-in-fade-out';
+    return 'overlap';
+  }
+
+  function volumePresetLabel(value) {
+    const id = volumePresetId(value);
+    const preset = VOLUME_PRESETS.find((row) => row.id === id);
+    return preset ? preset.label : 'Overlap';
+  }
+
+  const smoothstep = (x) => {
+    const p = clamp(Number(x) || 0, 0, 1);
+    return p * p * (3 - 2 * p);
+  };
+
+  function builtinGain(id, kind, p) {
+    const x = clamp(Number(p) || 0, 0, 1);
+    switch (id) {
+      case 'smooth-crossfade':
+        return kind === 'out' ? 1 - smoothstep(x) : smoothstep(x);
+      case 'crossfade':
+        return kind === 'out' ? Math.cos((x * Math.PI) / 2) : Math.sin((x * Math.PI) / 2);
+      case 'fade-in-fade-out':
+        return kind === 'out' ? 1 - x : x;
+      case 'cut-in-fade-out':
+        return kind === 'out' ? 1 - smoothstep(x) : 1;
+      case 'fade-in-cut-out':
+        return kind === 'out' ? (x < 0.75 ? 1 : 0) : smoothstep(x);
+      case 'center-cut':
+        return kind === 'out' ? (x < 0.5 ? 1 : 0) : (x < 0.5 ? 0 : 1);
+      case 'fade-in-fast-out':
+        return kind === 'out' ? 1 - smoothstep(clamp(x / 0.3, 0, 1)) : smoothstep(x);
+      case 'overlap':
+      default: {
+        const t = smoothstep(clamp((x - 0.3) / 0.6, 0, 1));
+        return kind === 'out' ? 1 - t : t;
+      }
+    }
+  }
+
+  function defaultVolumeCustom(fallback = 'overlap') {
+    const id = volumePresetId(fallback);
+    return {
+      out: CUSTOM_STEPS.map((at) => round(builtinGain(id, 'out', at), 3)),
+      in: CUSTOM_STEPS.map((at) => round(builtinGain(id, 'in', at), 3))
+    };
+  }
+
+  function normalizeVolumeCustom(value, fallback = 'overlap') {
+    const base = defaultVolumeCustom(fallback);
+    const clean = (arr, defaults) => CUSTOM_STEPS.map((_, i) => {
+      const candidate = Array.isArray(arr) ? arr[i] : null;
+      return round(clamp(finite(candidate, defaults[i]), 0, 1), 3);
+    });
+    return {
+      out: clean(value && value.out, base.out),
+      in: clean(value && value.in, base.in)
+    };
+  }
+
+  function customGain(custom, kind, p) {
+    const gains = custom && Array.isArray(custom[kind]) ? custom[kind] : null;
+    if (!gains || !gains.length) return builtinGain('overlap', kind, p);
+    const x = clamp(Number(p) || 0, 0, 1);
+    for (let i = 1; i < CUSTOM_STEPS.length; i++) {
+      const at = CUSTOM_STEPS[i];
+      if (x <= at) {
+        const prevAt = CUSTOM_STEPS[i - 1];
+        const t = at === prevAt ? 0 : (x - prevAt) / (at - prevAt);
+        return clamp(finite(gains[i - 1]) + (finite(gains[i]) - finite(gains[i - 1])) * t, 0, 1);
+      }
+    }
+    return clamp(finite(gains[gains.length - 1]), 0, 1);
+  }
+
+  function volumeGain(id, kind, p, custom) {
+    const preset = volumePresetId(id);
+    if (preset === 'custom') return customGain(custom, kind, p);
+    return builtinGain(preset, kind, p);
+  }
+
+  function sampleGainPoints(id, kind, count = 33) {
+    const points = [];
+    for (let i = 0; i < count; i++) {
+      const at = i / (count - 1);
+      points.push({ at: round(at, 4), gain: round(builtinGain(id, kind, at), 4) });
+    }
+    return points;
+  }
+
+  function volumeCurvePoints(id, custom) {
+    const preset = volumePresetId(id);
+    if (preset === 'custom') {
+      const normalized = normalizeVolumeCustom(custom, 'overlap');
+      return {
+        out: CUSTOM_STEPS.map((at, i) => ({ at, gain: normalized.out[i] })),
+        in: CUSTOM_STEPS.map((at, i) => ({ at, gain: normalized.in[i] }))
+      };
+    }
+    if (preset === 'center-cut') {
+      return {
+        out: [{ at: 0, gain: 1 }, { at: 0.5, gain: 1 }, { at: 0.5, gain: 0 }, { at: 1, gain: 0 }],
+        in: [{ at: 0, gain: 0 }, { at: 0.5, gain: 0 }, { at: 0.5, gain: 1 }, { at: 1, gain: 1 }]
+      };
+    }
+    if (preset === 'cut-in-fade-out') {
+      return {
+        out: sampleGainPoints(preset, 'out'),
+        in: [{ at: 0, gain: 1 }, { at: 1, gain: 1 }]
+      };
+    }
+    if (preset === 'fade-in-cut-out') {
+      return {
+        out: [{ at: 0, gain: 1 }, { at: 0.75, gain: 1 }, { at: 0.75, gain: 0 }, { at: 1, gain: 0 }],
+        in: sampleGainPoints(preset, 'in')
+      };
+    }
+    return {
+      out: sampleGainPoints(preset, 'out'),
+      in: sampleGainPoints(preset, 'in')
+    };
   }
 
   function presetName(value) {
@@ -59,13 +198,15 @@
     const filterMode = FILTER_MODES.includes(s.filterMode) && !(s.filterMode === 'auto' && filter > 0)
       ? s.filterMode
       : (filter > 0 ? 'sweep' : 'auto');
+    const volume = volumePresetId(s.volume, s.curve);
     return {
       preset,
       // Custom inherits the shape of the preset it was edited from.
       basePreset: BUILTIN_PRESETS.includes(preset)
         ? preset
         : (BUILTIN_PRESETS.includes(s.basePreset) ? s.basePreset : 'fade'),
-      volume: VOLUME_MODES.includes(s.volume) ? s.volume : 'overlap',
+      volume,
+      volumeCustom: normalizeVolumeCustom(s.volumeCustom, volume),
       bars: cleanBars(s.bars),
       bpmMatch: s.bpmMatch !== false,
       curve: CURVES.includes(s.curve) ? s.curve : 'equal',
@@ -156,12 +297,10 @@
       ? a.eqMode
       : (hasEq ? 'custom' : 'auto');
     const cut = (v) => -clamp(finite(v), 0, 18);
-
-    if (a.volume === 'cut') {
-      // The app stops the outgoing deck at the cue; these are only a safe fallback.
-      curves.out.volume = [1, 0];
-      curves.in.volume = [0, 1];
-    }
+    const volumeId = volumePresetId(a.volume, a.curve);
+    const volumePoints = volumeCurvePoints(volumeId, a.volumeCustom);
+    curves.out.volumePoints = volumePoints.out;
+    curves.in.volumePoints = volumePoints.in;
 
     if (eqMode === 'off') {
       curves.out.low = [0, 0];
@@ -223,7 +362,7 @@
   function hasCustomOverride(settings) {
     const s = normalizeSettings(settings);
     if (s.preset === 'custom') return true;
-    if (s.volume === 'cut') return true;
+    if (s.volume !== 'overlap') return true;
     if (s.eqMode !== 'auto') return true;
     if (s.filterMode !== 'auto') return true;
     return false;
@@ -302,32 +441,24 @@
     let duration;
     let tailEnd;
 
-    if (opts.volume === 'cut') {
-      point = opts.exit != null && Number.isFinite(Number(opts.exit))
-        ? round(clamp(Number(opts.exit), 0.25, Math.max(0.25, endTime - 0.05)), 3)
-        : round(Math.max(0.25, endTime - 0.05), 3);
-      duration = 0;
-      tailEnd = point;
+    const durationWanted = transitionDuration(fromAnalysis, opts.bars, rate);
+    if (!(durationWanted > 0) || durationWanted > endTime - 0.5) return null;
+    const maxStart = Math.max(0.25, round(endTime - durationWanted, 3));
+    if (opts.exit != null && Number.isFinite(Number(opts.exit))) {
+      // A manual outgoing cue moves the selection anywhere inside the song.
+      point = round(clamp(Number(opts.exit), 0.25, maxStart), 3);
     } else {
-      const durationWanted = transitionDuration(fromAnalysis, opts.bars, rate);
-      if (!(durationWanted > 0) || durationWanted > endTime - 0.5) return null;
-      const maxStart = Math.max(0.25, round(endTime - durationWanted, 3));
-      if (opts.exit != null && Number.isFinite(Number(opts.exit))) {
-        // A manual outgoing cue moves the selection anywhere inside the song.
-        point = round(clamp(Number(opts.exit), 0.25, maxStart), 3);
-      } else {
-        point = maxStart;
-        // Default to the last bars, on a beat when the outgoing grid is known.
-        if (fromAnalysis && !fromAnalysis.fallback && finite(fromAnalysis.bpm) > 0) {
-          point = nearestBeat(maxStart, fromAnalysis, 'before');
-          point = round(clamp(point, 0.25, maxStart), 3);
-        }
+      point = maxStart;
+      // Default to the last bars, on a beat when the outgoing grid is known.
+      if (fromAnalysis && !fromAnalysis.fallback && finite(fromAnalysis.bpm) > 0) {
+        point = nearestBeat(maxStart, fromAnalysis, 'before');
+        point = round(clamp(point, 0.25, maxStart), 3);
       }
-      duration = durationWanted;
-      tailEnd = round(Math.min(endTime, point + duration), 3);
-      duration = round(tailEnd - point, 3);
-      if (!(duration >= 1.5)) return null;
     }
+    duration = durationWanted;
+    tailEnd = round(Math.min(endTime, point + duration), 3);
+    duration = round(tailEnd - point, 3);
+    if (!(duration >= 1.5)) return null;
 
     return {
       v: VERSION,
@@ -335,7 +466,8 @@
       basePreset: base,
       resolvedPreset: chosen,
       volume: opts.volume,
-      cut: opts.volume === 'cut',
+      volumeCustom: opts.volumeCustom,
+      cut: false,
       eqMode: opts.eqMode,
       filterMode: opts.filterMode,
       bars: opts.bars,
@@ -499,12 +631,20 @@
     BARS,
     PRESETS,
     BUILTIN_PRESETS,
-    VOLUME_MODES,
+    VOLUME_PRESETS,
+    VOLUME_PRESET_IDS,
+    CUSTOM_STEPS,
     EQ_MODES,
     FILTER_MODES,
     CURVES,
     NEUTRAL,
     cleanBars,
+    volumePresetId,
+    volumePresetLabel,
+    defaultVolumeCustom,
+    normalizeVolumeCustom,
+    volumeCurvePoints,
+    volumeGain,
     normalizeSettings,
     presetName,
     presetList: () => PRESETS.slice(),

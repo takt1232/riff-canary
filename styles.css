@@ -9678,6 +9678,7 @@ body.mini #btn-playbar-radio { display: none !important; }
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
+  z-index: 4;
   width: 44px;
   height: 44px;
   border-radius: 50% !important;
@@ -9686,6 +9687,43 @@ body.mini #btn-playbar-radio { display: none !important; }
   box-shadow: 0 4px 18px color-mix(in srgb, #000 28%, transparent);
   backdrop-filter: blur(8px);
 }
+.mix-transition-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  z-index: 2;
+  width: 2px;
+  background: #3ee06f;
+  box-shadow: 0 0 10px #3ee06f, 0 0 22px rgba(62, 224, 111, .55);
+  pointer-events: none;
+  transform: translateX(-1px);
+}
+.mix-transition-playhead.hidden { display: none !important; }
+.mix-transition-arrow {
+  position: absolute;
+  top: 50%;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-on-surface) 14%, transparent);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-highest) 84%, transparent);
+  color: var(--md-sys-color-on-surface);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transform: translateY(-50%);
+  box-shadow: 0 3px 12px color-mix(in srgb, #000 22%, transparent);
+  backdrop-filter: blur(8px);
+}
+.mix-transition-arrow.prev { left: -6px; }
+.mix-transition-arrow.next { right: -6px; }
+.mix-transition-arrow:hover { color: var(--md-sys-color-primary); }
+.mix-transition-arrow:disabled { opacity: .35; cursor: default; }
 .mix-transition-preview.loading svg { opacity: .35; }
 .mix-transition-preview .hidden { display: none !important; }
 .mix-transition-bars {
@@ -9715,31 +9753,7 @@ body.mini #btn-playbar-radio { display: none !important; }
 .mix-transition-cues .cue-out { color: var(--md-sys-color-primary); }
 .mix-transition-cues .cue-in { color: var(--md-sys-color-on-surface); opacity: .78; }
 .mix-transition-cues .cue-hint { margin-left: auto; font-weight: 500; opacity: .72; }
-.mix-overview-row {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: -2px 0 10px;
-}
-.mix-overview-label {
-  color: var(--md-sys-color-outline);
-  font-size: calc(10.5px * var(--font-scale, 1));
-  font-weight: 600;
-}
-.mix-transition-overview {
-  display: block;
-  width: 100%;
-  height: 52px;
-  border-radius: 10px;
-  background: color-mix(in srgb, var(--md-sys-color-on-surface) 5%, transparent);
-  touch-action: none;
-  cursor: grab;
-}
-.mix-transition-overview:active { cursor: grabbing; }
-.mix-transition-overview:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--md-sys-color-primary) 80%, transparent);
-  outline-offset: 2px;
-}
+
 .mix-transition-presets {
   display: flex;
   flex-wrap: wrap;
@@ -9789,6 +9803,66 @@ body.mini #btn-playbar-radio { display: none !important; }
   min-height: 46px;
   padding: 0 14px;
 }
+.mix-tr-row.static.mix-volume-row {
+  display: block;
+  padding: 0;
+}
+.mix-tr-row-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 46px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.mix-tr-row-btn:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 4%, transparent); }
+.mix-tr-chevron {
+  color: var(--md-sys-color-outline);
+  font-size: 13px;
+  line-height: 1;
+  transition: transform .15s ease;
+}
+.mix-tr-row-btn[aria-expanded="true"] .mix-tr-chevron { transform: rotate(180deg); }
+.mix-volume-menu {
+  margin: 0 8px 8px;
+  padding: 6px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 92%, #000);
+  box-shadow: 0 10px 26px color-mix(in srgb, #000 30%, transparent);
+}
+.mix-volume-menu.hidden { display: none !important; }
+.mix-volume-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-size: calc(12px * var(--font-scale, 1));
+  text-align: left;
+  cursor: pointer;
+}
+.mix-volume-option:hover,
+.mix-volume-option:focus-visible {
+  background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent);
+}
+.mix-volume-check {
+  color: var(--md-sys-color-primary);
+  font-weight: 700;
+  opacity: 0;
+}
+.mix-volume-option.selected .mix-volume-check { opacity: 1; }
 .mix-tr-name {
   display: inline-flex;
   align-items: center;

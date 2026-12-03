@@ -2747,6 +2747,9 @@
       <div class="mix-transition-tracks" id="mix-transition-tracks"></div>
       <div class="mix-transition-wave-wrap">
         <canvas class="mix-transition-wave" id="mix-transition-wave" height="200" tabindex="0" aria-label="Transition waveform. Use the arrow keys to nudge the outgoing cue, Shift plus arrows for the incoming cue."></canvas>
+        <div class="mix-transition-playhead hidden" id="mix-transition-playhead" aria-hidden="true"></div>
+        <button class="mix-transition-arrow prev" id="mix-transition-arrow-prev" type="button" aria-label="Move the focused window earlier" title="Move the focused window earlier">‹</button>
+        <button class="mix-transition-arrow next" id="mix-transition-arrow-next" type="button" aria-label="Move the focused window later" title="Move the focused window later">›</button>
         <button class="btn-icon-pill mix-transition-preview" id="mix-transition-preview" type="button" aria-label="Preview transition" title="Preview transition">
           <svg class="mix-preview-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"></path></svg>
           <svg class="mix-preview-stop hidden" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1"></rect></svg>
@@ -2754,14 +2757,6 @@
         <span class="mix-transition-bars" id="mix-transition-bars-label">4 bars</span>
       </div>
       <div class="mix-transition-cues" id="mix-transition-cues"></div>
-      <div class="mix-overview-row">
-        <span class="mix-overview-label" data-i18n>Outgoing window</span>
-        <canvas class="mix-transition-overview" id="mix-transition-out-overview" height="52" tabindex="0" aria-label="Outgoing window. Drag the highlighted window to select where the outgoing song transitions."></canvas>
-      </div>
-      <div class="mix-overview-row">
-        <span class="mix-overview-label" data-i18n>Incoming window</span>
-        <canvas class="mix-transition-overview" id="mix-transition-in-overview" height="52" tabindex="0" aria-label="Incoming window. Drag the highlighted window to select where the incoming song starts."></canvas>
-      </div>
       <div class="mix-transition-presets hidden" id="mix-transition-presets" role="group" aria-label="Transition preset">
         <button class="preset-chip" type="button" data-preset="custom">Custom</button>
         <button class="preset-chip active" type="button" data-preset="auto">Auto</button>
@@ -2771,29 +2766,14 @@
       </div>
       <input type="hidden" id="mix-transition-preset" value="auto">
       <div class="mix-transition-rows">
-        <details class="mix-tr-row" id="mix-tr-volume-row" open>
-          <summary>
+        <div class="mix-tr-row static mix-volume-row" id="mix-tr-volume-row">
+          <button class="mix-tr-row-btn" id="mix-transition-volume-trigger" type="button" aria-haspopup="listbox" aria-expanded="false">
             <span class="mix-tr-name"><span class="mix-tr-dot volume"></span>Volume</span>
             <span class="mix-tr-summary" id="mix-tr-volume-summary">Overlap</span>
-          </summary>
-          <div class="mix-tr-body">
-            <label class="mix-prep-field">
-              <span>Mode</span>
-              <select class="pill-select" id="mix-transition-volume">
-                <option value="overlap">Overlap</option>
-                <option value="cut">Cut</option>
-              </select>
-            </label>
-            <label class="mix-prep-field">
-              <span>Curve</span>
-              <select class="pill-select" id="mix-transition-curve">
-                <option value="equal">Equal power</option>
-                <option value="linear">Linear</option>
-                <option value="smooth">Smooth</option>
-              </select>
-            </label>
-          </div>
-        </details>
+            <span class="mix-tr-chevron" aria-hidden="true">⌄</span>
+          </button>
+          <div class="mix-volume-menu hidden" id="mix-transition-volume-menu" role="listbox" aria-label="Volume curve"></div>
+        </div>
         <details class="mix-tr-row hidden" id="mix-tr-eq-row">
           <summary>
             <span class="mix-tr-name"><span class="mix-tr-dot eq"></span>EQ</span>
@@ -2860,7 +2840,7 @@
           </label>
         </div>
       </div>
-      <div class="mix-adv-hint mix-transition-disabled-hint" data-i18n>Volume-only mode for now. EQ, filter, presets and beatmatching are disabled.</div>
+      <div class="mix-adv-hint mix-transition-disabled-hint" data-i18n>Volume-only mode for now. Global presets, EQ, filter and beatmatching are disabled.</div>
       <label class="mix-prep-check mix-transition-enabled-row">
         <input type="checkbox" id="mix-transition-enabled" checked>
         <span>Mix this transition</span>

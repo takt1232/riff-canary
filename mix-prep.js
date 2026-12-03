@@ -8,7 +8,7 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const DEFAULT_VERSION = 1;
+  const DEFAULT_VERSION = 2;
   const TERMINAL = new Set(['ready', 'fallback']);
 
   function cleanId(value) {

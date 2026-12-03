@@ -633,29 +633,52 @@
       const volume = values.volume || [1, 1];
       const from = Math.max(0.0001, Number(volume[0]) || 0);
       const to = Math.max(0.0001, Number(volume[1]) || 0);
-      const fullFade = (from === 1 && to <= 0.0001) || (from <= 0.0001 && to === 1);
-      if (fullFade && duration >= 0.1 && curve !== 'linear') {
+      const volumePoints = Array.isArray(values.volumePoints) ? values.volumePoints : null;
+      if (volumePoints && volumePoints.length) {
         try {
-          const points = 64;
-          const samples = new Float32Array(points);
-          for (let i = 0; i < points; i++) {
-            const p = i / (points - 1);
-            let v;
-            if (curve === 'smooth') v = 1 - (p * p * (3 - 2 * p));
-            else v = Math.cos((p * Math.PI) / 2);
-            // equal-power incoming is sin(), not 1 - cos(): the two squares then sum to 1
-            if (from <= 0.0001 && to === 1) v = curve === 'smooth' ? 1 - v : Math.sin((p * Math.PI) / 2);
-            samples[i] = Math.max(0.0001, v);
-          }
           const param = deck.gain.gain;
+          const span = Math.max(0.05, duration);
           param.cancelScheduledValues(when);
-          param.setValueAtTime(samples[0], when);
-          param.setValueCurveAtTime(samples, when, Math.max(0.1, duration));
+          const first = volumePoints[0];
+          param.setValueAtTime(Math.max(0.0001, Number(first.gain) || 0), when);
+          let previousAt = -1;
+          for (let i = 1; i < volumePoints.length; i++) {
+            const point = volumePoints[i];
+            const at = Math.max(0, Math.min(1, Number(point.at) || 0));
+            const gain = Math.max(0.0001, Number(point.gain) || 0);
+            const time = when + span * at;
+            if (at <= previousAt + 1e-6) param.setValueAtTime(gain, time);
+            else param.linearRampToValueAtTime(gain, time);
+            previousAt = at;
+          }
         } catch (e) {
           set(deck.gain.gain, volume);
         }
       } else {
-        set(deck.gain.gain, volume);
+        const fullFade = (from === 1 && to <= 0.0001) || (from <= 0.0001 && to === 1);
+        if (fullFade && duration >= 0.1 && curve !== 'linear') {
+          try {
+            const points = 64;
+            const samples = new Float32Array(points);
+            for (let i = 0; i < points; i++) {
+              const p = i / (points - 1);
+              let v;
+              if (curve === 'smooth') v = 1 - (p * p * (3 - 2 * p));
+              else v = Math.cos((p * Math.PI) / 2);
+              // equal-power incoming is sin(), not 1 - cos(): the two squares then sum to 1
+              if (from <= 0.0001 && to === 1) v = curve === 'smooth' ? 1 - v : Math.sin((p * Math.PI) / 2);
+              samples[i] = Math.max(0.0001, v);
+            }
+            const param = deck.gain.gain;
+            param.cancelScheduledValues(when);
+            param.setValueAtTime(samples[0], when);
+            param.setValueCurveAtTime(samples, when, Math.max(0.1, duration));
+          } catch (e) {
+            set(deck.gain.gain, volume);
+          }
+        } else {
+          set(deck.gain.gain, volume);
+        }
       }
       const low = values.low || [0, 0];
       const mid = values.mid || [0, 0];
@@ -771,6 +794,8 @@
       let stopped = false;
       let timer = 0;
       let resolveDone = null;
+      let previewBegin = 0;
+      let previewDuration = 0;
       const done = new Promise((resolve) => { resolveDone = resolve; });
 
       const makeDeck = (url) => {
@@ -883,12 +908,21 @@
           const playIn = inDeck.el.play();
           const begin = ctx.currentTime + 0.08;
           const duration = Math.max(0.25, Number(plan.wallDuration || plan.duration) || 0);
+          previewBegin = begin;
+          previewDuration = duration;
           this._setDeckValues(outDeck, plan.curves.out, begin, duration, plan.curve);
           this._setDeckValues(inDeck, plan.curves.in, begin, duration, plan.curve);
           timer = setTimeout(stop, (duration + 0.5) * 1000);
           return Promise.all([Promise.resolve(playOut), Promise.resolve(playIn)]);
         })
-        .then(() => ({ stop, done }))
+        .then(() => ({
+          stop,
+          done,
+          position: () => {
+            if (stopped || !previewBegin) return 0;
+            return Math.max(0, Math.min(previewDuration, ctx.currentTime - previewBegin));
+          }
+        }))
         .catch((err) => {
           stop();
           throw err;

@@ -57,7 +57,25 @@ test('a steady 128 BPM click track is detected with a usable beat grid', () => {
   for (let i = 1; i < result.beats.length; i++) assert.ok(result.beats[i] > result.beats[i - 1]);
   assert.strictEqual(result.peaks.length, 64);
   assert.ok(result.peaks.every((v) => v >= 0.12 && v <= 1));
+  assert.strictEqual(result.bands.low.length, 64);
+  assert.strictEqual(result.bands.mid.length, 64);
+  assert.strictEqual(result.bands.high.length, 64);
+  assert.ok(result.bands.low.every((v) => v >= 0.12 && v <= 1));
+  assert.ok(result.bands.mid.every((v) => v >= 0.12 && v <= 1));
+  assert.ok(result.bands.high.every((v) => v >= 0.12 && v <= 1));
   assert.ok(result.introEnd >= 0 && result.outroStart >= result.introEnd);
+
+  const avg = (list) => list.reduce((sum, value) => sum + value, 0) / list.length;
+  const lowTone = new Float32Array(RATE * 2);
+  const highTone = new Float32Array(RATE * 2);
+  for (let i = 0; i < lowTone.length; i++) {
+    lowTone[i] = Math.sin((2 * Math.PI * 100 * i) / RATE) * 0.5;
+    highTone[i] = Math.sin((2 * Math.PI * 5000 * i) / RATE) * 0.5;
+  }
+  const lowBands = A.waveformBands(lowTone, RATE, 16);
+  const highBands = A.waveformBands(highTone, RATE, 16);
+  assert.ok(avg(lowBands.low) > avg(lowBands.high), 'a low tone is mostly in the low band');
+  assert.ok(avg(highBands.high) > avg(highBands.low), 'a high tone is mostly in the high band');
 });
 
 test('an A minor chord is placed on the Camelot wheel', () => {

@@ -1890,10 +1890,13 @@ document.addEventListener('DOMContentLoaded', async () => {
                           mixTransitionTracks: document.getElementById('mix-transition-tracks'),
                           mixTransitionSubtitle: document.getElementById('mix-transition-subtitle'),
                           mixTransitionClose: document.getElementById('mix-transition-close'),
-                          mixTransitionPresets: document.getElementById('mix-transition-presets'),
                           mixTransitionPreview: document.getElementById('mix-transition-preview'),
                           mixTransitionBarsLabel: document.getElementById('mix-transition-bars-label'),
-                          mixTransitionVolume: document.getElementById('mix-transition-volume'),
+                          mixTransitionVolumeTrigger: document.getElementById('mix-transition-volume-trigger'),
+                          mixTransitionVolumeMenu: document.getElementById('mix-transition-volume-menu'),
+                          mixTransitionArrowPrev: document.getElementById('mix-transition-arrow-prev'),
+                          mixTransitionArrowNext: document.getElementById('mix-transition-arrow-next'),
+                          mixTransitionPlayhead: document.getElementById('mix-transition-playhead'),
                           mixTransitionEqMode: document.getElementById('mix-transition-eq-mode'),
                           mixTransitionFilterMode: document.getElementById('mix-transition-filter-mode'),
                           mixTrVolumeSummary: document.getElementById('mix-tr-volume-summary'),
@@ -1905,11 +1908,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                           mixTransitionEnabled: document.getElementById('mix-transition-enabled'),
                           mixTransitionWave: document.getElementById('mix-transition-wave'),
                           mixTransitionCues: document.getElementById('mix-transition-cues'),
-                          mixTransitionOutOverview: document.getElementById('mix-transition-out-overview'),
-                          mixTransitionInOverview: document.getElementById('mix-transition-in-overview'),
                           mixTransitionPreset: document.getElementById('mix-transition-preset'),
                           mixTransitionBars: document.getElementById('mix-transition-bars'),
-                          mixTransitionCurve: document.getElementById('mix-transition-curve'),
                           mixTransitionBpm: document.getElementById('mix-transition-bpm'),
                           mixTrOutLow: document.getElementById('mix-tr-out-low'),
                           mixTrOutMid: document.getElementById('mix-tr-out-mid'),
@@ -3900,7 +3900,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     plan.edgeKey = window.CanaryMixTransitions.edgeKey(state.currentTrack, nextTrack);
     plan.toTrack = nextTrack;
     plan.volume = settings.volume;
-    plan.cut = plan.cut || settings.volume === 'cut';
     plan.entry = mixClampEntry(nextTrack, config.entry != null && Number.isFinite(Number(config.entry))
       ? Number(config.entry)
       : window.CanaryMixCore.entryPoint(toAnalysis), plan.duration, Number(toAnalysis && toAnalysis.duration));
@@ -9138,6 +9137,42 @@ document.addEventListener('DOMContentLoaded', async () => {
     return window.CanaryMixPrep ? window.CanaryMixPrep.analysisKey(track) : '';
   }
 
+  // Band peaks are stored as packed bytes: the colored waveform needs 3 arrays but localStorage is
+  // only ~5 MB. The in-memory analysis stays as normal arrays for the canvas.
+  function mixPackBand(list) {
+    if (!Array.isArray(list) || !list.length) return '';
+    const bytes = new Uint8Array(list.length);
+    for (let i = 0; i < list.length; i++) {
+      bytes[i] = Math.max(0, Math.min(255, Math.round((Number(list[i]) || 0) * 255)));
+    }
+    let text = '';
+    for (let i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+    try { return btoa(text); } catch (e) { return ''; }
+  }
+
+  function mixUnpackBand(text, length) {
+    const count = Math.max(0, Number(length) || 0);
+    if (!text || !count) return [];
+    try {
+      const raw = atob(text);
+      const list = new Array(count);
+      for (let i = 0; i < count; i++) list[i] = (raw.charCodeAt(i) || 0) / 255;
+      return list;
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function mixDecodeBands(bands) {
+    if (!bands || !Array.isArray(bands.low)) return bands;
+    const length = Number(bands.n) || bands.low.length || 0;
+    return {
+      low: mixUnpackBand(bands.low, length),
+      mid: mixUnpackBand(bands.mid, length),
+      high: mixUnpackBand(bands.high, length)
+    };
+  }
+
   function mixGetAnalysis(track) {
     const key = mixStoreKey(track);
     if (!key) return null;
@@ -9151,6 +9186,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         return null;
       }
       const parsed = JSON.parse(raw);
+      if (parsed && parsed.bands && typeof parsed.bands.low === 'string') {
+        parsed.bands = mixDecodeBands(parsed.bands);
+      }
       const valid = parsed && Number(parsed.v) === MIX_VERSION ? parsed : null;
       mixAnalysisMemo.set(key, valid);
       capMap(mixAnalysisMemo, 1200);
@@ -9169,7 +9207,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     delete compact.beats;
     mixAnalysisMemo.set(key, compact);
     capMap(mixAnalysisMemo, 1200);
-    try { localStorage.setItem(`canary_audio_analysis_${key}`, JSON.stringify(compact)); } catch (e) {}
+    const stored = { ...compact };
+    if (compact.bands && Array.isArray(compact.bands.low)) {
+      stored.bands = {
+        n: compact.bands.low.length,
+        low: mixPackBand(compact.bands.low),
+        mid: mixPackBand(compact.bands.mid),
+        high: mixPackBand(compact.bands.high)
+      };
+    }
+    try { localStorage.setItem(`canary_audio_analysis_${key}`, JSON.stringify(stored)); } catch (e) {}
     try { analysisCache.set(key, compact); capMap(analysisCache, 300); } catch (e) {}
   }
 
@@ -9342,7 +9389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       mixSetText(el.mixPrepTitle, mixPrep.cacheOnly ? T('Caching this playlist for Mix') : T('Preparing this playlist for Mix'));
       mixSetText(el.mixPrepSubtitle, mixPrep.cacheOnly
         ? T('Saving songs to the local cache for instant transitions.')
-        : T('Analyzing tempo, key and beat grid. This may take a few minutes; results are saved on this device.'));
+        : T('Analyzing tempo, key, beat grid and waveform colors. This may take a few minutes; results are saved on this device.'));
     } else if (mixPrep.lastError) {
       mixSetText(el.mixPrepTitle, T("Couldn't prepare Mix"));
       mixSetText(el.mixPrepSubtitle, mixPrep.lastError);
@@ -9794,9 +9841,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   let mixTransitionWaveState = null;
   let mixCueDrag = null;
   let mixTransitionRenderRaf = 0;
-  let mixOverviewDrag = null;
-  let mixOverviewState = null;
-  const mixPreviewState = { token: 0, controller: null, wasPlaying: false, loading: false, prevKeepRunning: undefined };
+  let mixTransitionFocus = 'out';
+  let mixTransitionVolumeHover = null;
+  let mixCustomDrag = null;
+  const mixPreviewState = {
+    token: 0,
+    controller: null,
+    wasPlaying: false,
+    loading: false,
+    prevKeepRunning: undefined,
+    playheadRaf: 0,
+    duration: 0
+  };
 
   function mixFallbackPeaks(track) {
     if (!window.CanaryTrim || !window.CanaryTrim.placeholderPeaks) return [];
@@ -9836,12 +9892,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     return `${Math.round(Number(value) || 0)}s`;
   }
 
-  function mixCurveLabel(value) {
-    if (value === 'linear') return 'Linear';
-    if (value === 'smooth') return 'Smooth';
-    return 'Equal power';
-  }
-
   function mixTransitionTrackCard(track, analysis, role) {
     const thumb = (typeof getTrackThumbUrl === 'function' ? getTrackThumbUrl(track) : '') || (track && track.thumbnail) || '';
     const bpm = analysis && Number(analysis.bpm) > 0 ? `${Math.round(Number(analysis.bpm))} BPM` : '';
@@ -9857,86 +9907,81 @@ document.addEventListener('DOMContentLoaded', async () => {
     </div>`;
   }
 
-  function mixUpdatePresetChips() {
-    if (!el.mixTransitionPresets) return;
-    const value = el.mixTransitionPreset ? el.mixTransitionPreset.value : 'auto';
-    el.mixTransitionPresets.querySelectorAll('[data-preset]').forEach((chip) => {
-      const on = chip.dataset.preset === value;
-      chip.classList.toggle('active', on);
-      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
-    });
-  }
-
   function mixSyncSummaries(settings) {
     const s = window.CanaryMixCore ? window.CanaryMixCore.normalizeSettings(settings) : settings;
-    const volume = s.volume === 'cut' ? 'Cut' : `Overlap · ${mixCurveLabel(s.curve)}`;
-    const eq = s.eqMode === 'bass-swap' ? 'Center bass swap'
-      : s.eqMode === 'off' ? 'Off'
-        : s.eqMode === 'custom' ? 'Custom' : 'Auto';
-    const filter = s.filterMode === 'sweep' ? `High-pass sweep · ${s.filter || 60}%`
-      : s.filterMode === 'off' ? 'Off' : 'Auto';
-    if (el.mixTrVolumeSummary) el.mixTrVolumeSummary.textContent = volume;
-    if (el.mixTrEqSummary) el.mixTrEqSummary.textContent = eq;
-    if (el.mixTrFilterSummary) el.mixTrFilterSummary.textContent = filter;
-    if (el.mixTransitionBarsLabel) el.mixTransitionBarsLabel.textContent = s.volume === 'cut' ? 'Cut' : `${s.bars || 4} bars`;
-    if (el.mixTrEqRow && (s.eqMode === 'custom' || s.eqMode === 'bass-swap')) el.mixTrEqRow.open = true;
-    if (el.mixTrFilterRow && s.filterMode === 'sweep') el.mixTrFilterRow.open = true;
-    if (el.mixTrVolumeRow && s.volume === 'cut') el.mixTrVolumeRow.open = true;
+    const label = window.CanaryMixCore
+      ? window.CanaryMixCore.volumePresetLabel(s.volume)
+      : 'Overlap';
+    if (el.mixTrVolumeSummary) el.mixTrVolumeSummary.textContent = label;
+    if (el.mixTransitionBarsLabel) el.mixTransitionBarsLabel.textContent = `${s.bars || 4} bars`;
   }
 
-  function mixUpdatePresetBaseFromCurrent() {
-    if (!mixTransitionEdit) return 'fade';
-    const current = el.mixTransitionPreset ? el.mixTransitionPreset.value : 'auto';
-    const fromA = mixGetAnalysis(mixTransitionEdit.fromTrack);
-    const toA = mixGetAnalysis(mixTransitionEdit.toTrack);
-    if (current === 'auto') return window.CanaryMixCore ? window.CanaryMixCore.choosePreset(fromA, toA) : 'fade';
-    if (window.CanaryMixCore && window.CanaryMixCore.BUILTIN_PRESETS.includes(current)) return current;
-    return mixTransitionEdit.basePreset || 'fade';
-  }
-
-  function mixMarkCustom() {
-    if (!mixTransitionEdit) return;
-    const input = el.mixTransitionPreset;
-    if (!input || input.value === 'custom') return;
-    mixTransitionEdit.basePreset = mixUpdatePresetBaseFromCurrent();
-    input.value = 'custom';
-    mixUpdatePresetChips();
-  }
-
-  function mixResetAdvancedControls() {
-    const put = (node, value) => { if (node) node.value = String(value); };
-    if (el.mixTransitionVolume) el.mixTransitionVolume.value = 'overlap';
-    if (el.mixTransitionEqMode) el.mixTransitionEqMode.value = 'auto';
-    if (el.mixTransitionFilterMode) el.mixTransitionFilterMode.value = 'auto';
-    put(el.mixTrOutLow, 0);
-    put(el.mixTrOutMid, 0);
-    put(el.mixTrOutHigh, 0);
-    put(el.mixTrInLow, 0);
-    put(el.mixTrInMid, 0);
-    put(el.mixTrInHigh, 0);
-    put(el.mixTrFilter, 0);
-  }
-
-  function mixSetPreset(name) {
-    if (!mixTransitionEdit) return;
-    const core = window.CanaryMixCore;
-    const input = el.mixTransitionPreset;
-    if (!input) return;
-    if (name === 'custom') {
-      if (input.value !== 'custom') {
-        mixTransitionEdit.basePreset = mixUpdatePresetBaseFromCurrent();
-      }
-      input.value = 'custom';
-    } else {
-      input.value = name;
-      mixTransitionEdit.basePreset = core && core.BUILTIN_PRESETS.includes(name) ? name : 'fade';
-      mixResetAdvancedControls();
+  function mixSetVolumePreset(id) {
+    if (!mixTransitionEdit || !window.CanaryMixCore) return;
+    if (id === 'custom' && mixTransitionEdit.volume !== 'custom') {
+      const base = mixTransitionEdit.volume || 'overlap';
+      mixTransitionEdit.volumeCustom = window.CanaryMixCore.defaultVolumeCustom(base);
     }
-    mixUpdatePresetChips();
-    updateMixTransitionLabels();
+    mixTransitionEdit.volume = window.CanaryMixCore.volumePresetId(id);
+    mixTransitionVolumeHover = null;
+    mixUpdateVolumeMenu();
     mixSyncSummaries(readMixTransitionControls());
     scheduleMixTransitionRender();
     stopMixPreview();
+    mixToggleVolumeMenu(false);
+  }
+
+  function mixUpdateVolumeMenu() {
+    if (!el.mixTransitionVolumeMenu) return;
+    const selected = mixTransitionEdit ? mixTransitionEdit.volume : 'overlap';
+    el.mixTransitionVolumeMenu.querySelectorAll('[data-volume-preset]').forEach((option) => {
+      const on = option.dataset.volumePreset === selected;
+      option.classList.toggle('selected', on);
+      option.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+  }
+
+  function mixBuildVolumeMenu() {
+    if (!el.mixTransitionVolumeMenu || !window.CanaryMixCore) return;
+    el.mixTransitionVolumeMenu.innerHTML = window.CanaryMixCore.VOLUME_PRESETS.map((preset) => (
+      `<button class="mix-volume-option" type="button" role="option" aria-selected="false" data-volume-preset="${escapeHtml(preset.id)}">`
+      + `<span>${escapeHtml(preset.label)}</span><span class="mix-volume-check" aria-hidden="true">✓</span></button>`
+    )).join('');
+    el.mixTransitionVolumeMenu.querySelectorAll('[data-volume-preset]').forEach((option) => {
+      const id = option.dataset.volumePreset;
+      option.addEventListener('click', () => mixSetVolumePreset(id));
+      option.addEventListener('pointerenter', () => {
+        mixTransitionVolumeHover = id;
+        scheduleMixTransitionRender();
+      });
+      option.addEventListener('pointerleave', () => {
+        if (mixTransitionVolumeHover === id) mixTransitionVolumeHover = null;
+        scheduleMixTransitionRender();
+      });
+      option.addEventListener('focus', () => {
+        mixTransitionVolumeHover = id;
+        scheduleMixTransitionRender();
+      });
+      option.addEventListener('blur', () => {
+        if (mixTransitionVolumeHover === id) mixTransitionVolumeHover = null;
+        scheduleMixTransitionRender();
+      });
+    });
+    mixUpdateVolumeMenu();
+  }
+
+  function mixToggleVolumeMenu(open) {
+    if (!el.mixTransitionVolumeMenu || !el.mixTransitionVolumeTrigger) return;
+    const next = typeof open === 'boolean' ? open : el.mixTransitionVolumeMenu.classList.contains('hidden');
+    el.mixTransitionVolumeMenu.classList.toggle('hidden', !next);
+    el.mixTransitionVolumeTrigger.setAttribute('aria-expanded', next ? 'true' : 'false');
+    if (!next) {
+      mixTransitionVolumeHover = null;
+      scheduleMixTransitionRender();
+    } else {
+      const selected = el.mixTransitionVolumeMenu.querySelector('.selected');
+      if (selected) setTimeout(() => { try { selected.focus(); } catch (e) {} }, 0);
+    }
   }
 
   function scheduleMixTransitionRender(settings) {
@@ -9947,84 +9992,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!mixTransitionEdit) return;
       renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, settings || readMixTransitionControls());
     });
-  }
-
-  function drawMixOverview(canvas, info, selection, color) {
-    if (!canvas || !info) return null;
-    const rect = canvas.getBoundingClientRect();
-    if (!rect.width) return null;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(rect.width * dpr);
-    canvas.height = Math.round(rect.height * dpr);
-    const c = canvas.getContext('2d');
-    if (!c) return null;
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const W = rect.width;
-    const H = rect.height;
-    c.clearRect(0, 0, W, H);
-    const styles = getComputedStyle(document.documentElement);
-    const primary = styles.getPropertyValue('--md-sys-color-primary').trim() || '#a8c7fa';
-    const outline = styles.getPropertyValue('--md-sys-color-outline').trim() || '#918f99';
-    const duration = Math.max(1, Number(info.duration) || 1);
-    const peaks = info.peaks || [];
-    const mid = H / 2;
-
-    c.fillStyle = `${outline}14`;
-    c.fillRect(0, 0, W, H);
-    c.strokeStyle = `${outline}2e`;
-    c.beginPath();
-    c.moveTo(0, mid + 0.5);
-    c.lineTo(W, mid + 0.5);
-    c.stroke();
-
-    c.fillStyle = `${outline}88`;
-    if (peaks.length) {
-      const step = W / peaks.length;
-      for (let i = 0; i < peaks.length; i++) {
-        const peak = Math.max(0.06, Math.min(1, Number(peaks[i]) || 0));
-        const h = peak * (H * 0.32);
-        c.fillRect(i * step, mid - h, Math.max(1, step * 0.7), h * 2);
-      }
-    }
-
-    const start = Math.max(0, Math.min(duration, Number(selection && selection.start) || 0));
-    const end = Math.max(start, Math.min(duration, Number(selection && selection.end) || start));
-    const x0 = (start / duration) * W;
-    const x1 = (end / duration) * W;
-    const width = Math.max(2, x1 - x0);
-    c.fillStyle = `${primary}36`;
-    c.fillRect(x0, 0, width, H);
-    c.strokeStyle = primary;
-    c.lineWidth = 1.5;
-    c.strokeRect(x0 + 0.5, 0.5, Math.max(1, width - 1), H - 1);
-    c.fillStyle = primary;
-    c.fillRect(x0, 0, 2, H);
-    c.fillStyle = `${primary}cc`;
-    c.font = '600 9px system-ui, sans-serif';
-    c.fillText('drag', Math.min(W - 24, x0 + 6), 12);
-
-    return {
-      duration,
-      width: W,
-      selection: { start, end },
-      selectionDuration: Math.max(0, end - start),
-      analysis: info.analysis || null
-    };
-  }
-
-  function renderMixTransitionOverviews(view) {
-    if (!view || !el.mixTransitionOutOverview || !el.mixTransitionInOverview) {
-      mixOverviewState = null;
-      [el.mixTransitionOutOverview, el.mixTransitionInOverview].forEach((canvas) => {
-        if (!canvas) return;
-        const c = canvas.getContext('2d');
-        if (c) c.clearRect(0, 0, canvas.width, canvas.height);
-      });
-      return;
-    }
-    const out = drawMixOverview(el.mixTransitionOutOverview, view.from, view.selection && view.selection.outgoing, 'out');
-    const inc = drawMixOverview(el.mixTransitionInOverview, view.to, view.selection && view.selection.incoming, 'in');
-    mixOverviewState = out && inc ? { out, in: inc } : null;
   }
 
   function renderMixTransitionWave(fromTrack, toTrack, settings) {
@@ -10050,7 +10017,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       const a = mixGetAnalysis(fromTrack);
       const b = mixGetAnalysis(toTrack);
       const durationA = mixTransitionDuration(fromTrack, a);
-      const viewSettings = window.CanaryMixCore ? mixVolumeOnlySettings(settings) : settings;
+      const effectiveSettings = mixTransitionVolumeHover
+        ? { ...settings, volume: mixTransitionVolumeHover }
+        : settings;
+      const viewSettings = window.CanaryMixCore ? mixVolumeOnlySettings(effectiveSettings) : effectiveSettings;
       if (window.CanaryMixCore) {
         const entry = settings && settings.entry != null
           ? settings.entry
@@ -10075,7 +10045,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         c.font = '12px system-ui, sans-serif';
         c.fillText(T('Not enough audio to plan this transition'), 12, H / 2);
         mixTransitionWaveState = null;
-        renderMixTransitionOverviews(null);
         if (el.mixTransitionCues) el.mixTransitionCues.textContent = '';
         if (el.mixTransitionBarsLabel) el.mixTransitionBarsLabel.textContent = T('No room');
         return;
@@ -10090,7 +10059,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       const waveH = H * 0.2;
       const x0 = xFor(0);
       const xTail = xFor(view.tail);
-      if (el.mixTransitionPreview) el.mixTransitionPreview.style.left = `${x0}px`;
       if (el.mixTransitionBarsLabel) {
         el.mixTransitionBarsLabel.style.left = `${view.tail > 0 ? (x0 + xTail) / 2 : x0}px`;
         el.mixTransitionBarsLabel.textContent = view.label;
@@ -10131,14 +10099,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       c.lineTo(W - padX, inMid);
       c.stroke();
 
-      const drawPeaks = (info, mid, color, alpha) => {
+      const drawWaveform = (info, mid, alpha) => {
         const peaks = info.peaks || [];
         if (!peaks.length || !(info.duration > 0)) return;
+        const bands = info.analysis && info.analysis.bands;
+        const bandCount = bands && Array.isArray(bands.low) && bands.low.length
+          ? bands.low.length
+          : 0;
         const from = Math.max(view.window.start, info.activeStart);
         const to = Math.min(view.window.end, info.activeEnd);
         if (to <= from) return;
         c.globalAlpha = alpha;
-        c.fillStyle = color;
         for (let i = 0; i < peaks.length; i++) {
           const trackTime = ((i + 0.5) / peaks.length) * info.duration;
           const rel = info.activeStart + trackTime - info.trackStart;
@@ -10146,59 +10117,73 @@ document.addEventListener('DOMContentLoaded', async () => {
           const x = xFor(rel);
           const peak = Math.max(0.06, Math.min(1, Number(peaks[i]) || 0));
           const h = peak * waveH;
-          c.fillRect(x - 1.2, mid - h, 2.4, h * 2);
+          if (bandCount) {
+            const bandIndex = Math.min(bandCount - 1, Math.floor((trackTime / info.duration) * bandCount));
+            const low = Math.max(0.01, Number(bands.low[bandIndex]) || 0);
+            const midBand = Math.max(0.01, Number(bands.mid[bandIndex]) || 0);
+            const high = Math.max(0.01, Number(bands.high[bandIndex]) || 0);
+            const total = low + midBand + high;
+            const lowH = h * (low / total);
+            const midH = h * (midBand / total);
+            const highH = h * (high / total);
+            let y = mid;
+            c.fillStyle = '#4fc3f7';
+            c.fillRect(x - 1.4, y - lowH, 2.8, lowH * 2);
+            y -= lowH;
+            c.fillStyle = '#ffb15c';
+            c.fillRect(x - 1.4, y - midH, 2.8, midH);
+            c.fillRect(x - 1.4, mid + lowH, 2.8, midH);
+            y -= midH;
+            c.fillStyle = '#f07ad6';
+            c.fillRect(x - 1.4, y - highH, 2.8, highH);
+            c.fillRect(x - 1.4, mid + lowH + midH, 2.8, highH);
+          } else {
+            const grad = c.createLinearGradient(0, mid - h, 0, mid + h);
+            grad.addColorStop(0, 'rgba(240, 122, 214, 0.85)');
+            grad.addColorStop(0.45, 'rgba(79, 195, 247, 0.85)');
+            grad.addColorStop(0.55, 'rgba(79, 195, 247, 0.85)');
+            grad.addColorStop(1, 'rgba(255, 177, 92, 0.85)');
+            c.fillStyle = grad;
+            c.fillRect(x - 1.2, mid - h, 2.4, h * 2);
+          }
         }
         c.globalAlpha = 1;
       };
-      drawPeaks(view.from, outMid, primary, 0.72);
-      drawPeaks(view.to, inMid, surface, 0.52);
+      drawWaveform(view.from, outMid, 0.82);
+      drawWaveform(view.to, inMid, 0.82);
 
-      const curveValue = (p, kind) => {
-        const x = Math.max(0, Math.min(1, p));
-        if (s.curve === 'linear') return kind === 'in' ? x : 1 - x;
-        if (s.curve === 'smooth') {
-          const v = x * x * (3 - 2 * x);
-          return kind === 'in' ? v : 1 - v;
-        }
-        return window.CanaryMixCore.volumeCurve(x, kind);
-      };
-      const drawCurve = (mid, kind, color) => {
-        if (view.tail <= 0) return;
-        c.strokeStyle = color;
+      const curveColor = '#6fd3ff';
+      const drawVolumeCurve = (points, mid, kind) => {
+        if (!Array.isArray(points) || !points.length || view.tail <= 0) return;
+        c.strokeStyle = curveColor;
         c.lineWidth = 2;
-        c.globalAlpha = 0.9;
+        c.globalAlpha = 0.95;
+        c.shadowColor = 'rgba(111, 211, 255, 0.65)';
+        c.shadowBlur = 7;
         c.beginPath();
-        for (let i = 0; i <= 60; i++) {
-          const p = i / 60;
-          const x = xFor(p * view.tail);
-          const v = curveValue(p, kind);
-          const y = kind === 'out' ? mid - v * waveH : mid + waveH - v * waveH;
-          if (i === 0) c.moveTo(x, y);
+        points.forEach((point, index) => {
+          const at = Math.max(0, Math.min(1, Number(point.at) || 0));
+          const gain = Math.max(0, Math.min(1, Number(point.gain) || 0));
+          const x = xFor(at * view.tail);
+          const y = mid + waveH - gain * waveH * 2;
+          if (index === 0) c.moveTo(x, y);
           else c.lineTo(x, y);
-        }
+        });
         c.stroke();
+        c.shadowBlur = 0;
         c.globalAlpha = 1;
       };
-      drawCurve(outMid, 'out', `${primary}cc`);
-      drawCurve(inMid, 'in', `${surface}aa`);
+      const outPoints = view.plan.curves && view.plan.curves.out ? view.plan.curves.out.volumePoints : null;
+      const inPoints = view.plan.curves && view.plan.curves.in ? view.plan.curves.in.volumePoints : null;
+      drawVolumeCurve(outPoints, outMid, 'out');
+      drawVolumeCurve(inPoints, inMid, 'in');
 
-      if (view.plan.cut) {
-        c.strokeStyle = '#ffb4ab';
-        c.lineWidth = 2;
-        c.setLineDash([4, 4]);
-        c.beginPath();
-        c.moveTo(x0, 8);
-        c.lineTo(x0, H - 8);
-        c.stroke();
-        c.setLineDash([]);
-      } else {
-        c.strokeStyle = primary;
-        c.lineWidth = 1.5;
-        c.beginPath();
-        c.moveTo(x0, 8);
-        c.lineTo(x0, H - 8);
-        c.stroke();
-      }
+      c.strokeStyle = `${primary}cc`;
+      c.lineWidth = 1.5;
+      c.beginPath();
+      c.moveTo(x0, 8);
+      c.lineTo(x0, H - 8);
+      c.stroke();
 
       c.fillStyle = primary;
       c.beginPath();
@@ -10209,13 +10194,35 @@ document.addEventListener('DOMContentLoaded', async () => {
       c.arc(x0, inMid, 4, 0, Math.PI * 2);
       c.fill();
 
+      // Custom curve handles.
+      if (s.volume === 'custom' && Array.isArray(outPoints) && Array.isArray(inPoints)) {
+        const drawHandles = (points, mid, kind) => {
+          const focused = mixTransitionFocus === kind;
+          points.forEach((point, index) => {
+            const at = Math.max(0, Math.min(1, Number(point.at) || 0));
+            const gain = Math.max(0, Math.min(1, Number(point.gain) || 0));
+            const x = xFor(at * view.tail);
+            const y = mid + waveH - gain * waveH * 2;
+            c.beginPath();
+            c.arc(x, y, focused ? 4.5 : 3, 0, Math.PI * 2);
+            c.fillStyle = focused ? curveColor : 'rgba(111, 211, 255, 0.45)';
+            c.fill();
+            c.strokeStyle = 'rgba(10, 20, 30, 0.8)';
+            c.lineWidth = 1;
+            c.stroke();
+          });
+        };
+        drawHandles(outPoints, outMid, 'out');
+        drawHandles(inPoints, inMid, 'in');
+      }
+
       c.font = '600 10px system-ui, sans-serif';
-      c.fillStyle = primary;
+      c.fillStyle = mixTransitionFocus === 'out' ? primary : `${surface}88`;
       c.fillText('OUTGOING', padX, 16);
-      c.fillStyle = surface;
+      c.fillStyle = mixTransitionFocus === 'in' ? primary : `${surface}88`;
       c.fillText('INCOMING', padX, H - 7);
 
-      mixTransitionWaveState = { view, padX, usable };
+      mixTransitionWaveState = { view, padX, usable, outMid, inMid, waveH, xFor };
       if (el.mixTransitionCues) {
         const exitManual = mixTransitionEdit && mixTransitionEdit.exit != null;
         const entryManual = mixTransitionEdit && mixTransitionEdit.entry != null;
@@ -10225,9 +10232,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         const entryText = entryManual ? mixFormatCue(entryTime) : `${T('Auto')} · ${mixFormatCue(entryTime)}`;
         el.mixTransitionCues.innerHTML = `<span class="cue-out">Out: ${exitText}</span>`
           + `<span class="cue-in">In: ${entryText}</span>`
-          + `<span class="cue-hint">${T('Drag a waveform or overview window to move its cue · double-click to reset')}</span>`;
+          + `<span class="cue-hint">${T('Drag a waveform or use the arrows to move the focused row · double-click to reset')}</span>`;
       }
-      renderMixTransitionOverviews(view);
+      mixUpdateArrowState();
     });
   }
 
@@ -10236,66 +10243,29 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (mixTransitionEdit) {
       mixTransitionEdit.entry = s.entry != null && Number.isFinite(Number(s.entry)) ? Number(s.entry) : null;
       mixTransitionEdit.exit = s.exit != null && Number.isFinite(Number(s.exit)) ? Number(s.exit) : null;
-      mixTransitionEdit.basePreset = s.basePreset || 'fade';
+      mixTransitionEdit.volume = s.volume;
+      mixTransitionEdit.volumeCustom = s.volumeCustom;
     }
     if (el.mixTransitionEnabled) el.mixTransitionEnabled.checked = s.enabled !== false;
-    if (el.mixTransitionPreset) el.mixTransitionPreset.value = s.preset || 'auto';
-    if (el.mixTransitionVolume) el.mixTransitionVolume.value = s.volume || 'overlap';
-    if (el.mixTransitionEqMode) el.mixTransitionEqMode.value = s.eqMode || 'auto';
-    if (el.mixTransitionFilterMode) el.mixTransitionFilterMode.value = s.filterMode || 'auto';
     if (el.mixTransitionBars) el.mixTransitionBars.value = String(s.bars || 4);
-    if (el.mixTransitionCurve) el.mixTransitionCurve.value = s.curve || 'equal';
     if (el.mixTransitionBpm) el.mixTransitionBpm.checked = s.bpmMatch !== false;
-    const eq = s.eq && typeof s.eq === 'object' ? s.eq : {};
-    const put = (node, value) => { if (node) node.value = String(value || 0); };
-    put(el.mixTrOutLow, s.eqMode === 'bass-swap' && !eq.outLow ? 12 : eq.outLow);
-    put(el.mixTrOutMid, eq.outMid);
-    put(el.mixTrOutHigh, eq.outHigh);
-    put(el.mixTrInLow, s.eqMode === 'bass-swap' && !eq.inLow ? 12 : eq.inLow);
-    put(el.mixTrInMid, eq.inMid);
-    put(el.mixTrInHigh, eq.inHigh);
-    put(el.mixTrFilter, s.filterMode === 'sweep' && !s.filter ? 60 : s.filter);
-    const current = readMixTransitionControls();
-    if (el.mixTransitionPreset && current.preset !== el.mixTransitionPreset.value) {
-      el.mixTransitionPreset.value = current.preset;
-    }
-    if (mixTransitionEdit && current.preset === 'custom') {
-      mixTransitionEdit.basePreset = current.basePreset;
-    }
-    mixUpdatePresetChips();
-    updateMixTransitionLabels();
-    mixSyncSummaries(current);
+    mixUpdateVolumeMenu();
+    mixSyncSummaries(readMixTransitionControls());
     if (mixTransitionEdit) {
-      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, current);
-    }
-  }
-
-  function updateMixTransitionLabels() {
-    const rows = [
-      [el.mixTrOutLow, el.mixTrOutLowVal], [el.mixTrOutMid, el.mixTrOutMidVal], [el.mixTrOutHigh, el.mixTrOutHighVal],
-      [el.mixTrInLow, el.mixTrInLowVal], [el.mixTrInMid, el.mixTrInMidVal], [el.mixTrInHigh, el.mixTrInHighVal]
-    ];
-    for (const [input, output] of rows) {
-      if (input && output) output.textContent = `${parseInt(input.value, 10) || 0} dB`;
-    }
-    if (el.mixTrFilter && el.mixTrFilterVal) {
-      const mode = el.mixTransitionFilterMode ? el.mixTransitionFilterMode.value : 'auto';
-      const value = parseInt(el.mixTrFilter.value, 10) || 0;
-      el.mixTrFilterVal.textContent = mode === 'off' ? 'Off' : mode === 'sweep' ? `${value || 60}%` : 'Preset';
+      renderMixTransitionWave(mixTransitionEdit.fromTrack, mixTransitionEdit.toTrack, readMixTransitionControls());
     }
   }
 
   function readMixTransitionControls() {
     // Volume-only phase: omit preset/EQ/filter/beatmatch so the stored values stay untouched.
-    const volume = el.mixTransitionVolume ? el.mixTransitionVolume.value : 'overlap';
     const bars = el.mixTransitionBars
       ? (window.CanaryMixCore ? window.CanaryMixCore.cleanBars(el.mixTransitionBars.value) : parseInt(el.mixTransitionBars.value, 10) || 4)
       : 4;
     return {
       enabled: el.mixTransitionEnabled ? !!el.mixTransitionEnabled.checked : true,
-      volume,
+      volume: mixTransitionEdit ? mixTransitionEdit.volume : 'overlap',
+      volumeCustom: mixTransitionEdit ? mixTransitionEdit.volumeCustom : null,
       bars,
-      curve: el.mixTransitionCurve ? el.mixTransitionCurve.value : 'equal',
       entry: mixTransitionEdit ? mixTransitionEdit.entry : null,
       exit: mixTransitionEdit ? mixTransitionEdit.exit : null
     };
@@ -10310,7 +10280,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const settings = window.CanaryMixTransitions
       ? (window.CanaryMixTransitions.transitionFor(pl, fromTrack, toTrack) || window.CanaryMixTransitions.makeDefault())
       : {};
-    mixTransitionEdit = { playlistId: pl.id, fromTrack, toTrack, entry: null, exit: null, basePreset: 'fade' };
+    mixTransitionEdit = { playlistId: pl.id, fromTrack, toTrack, entry: null, exit: null, volume: 'overlap', volumeCustom: null };
+    mixTransitionFocus = 'out';
+    mixTransitionVolumeHover = null;
     if (el.mixTransitionTracks) {
       el.mixTransitionTracks.innerHTML = `${mixTransitionTrackCard(fromTrack, a, 'from')}`
         + `<span class="mix-tr-track-arrow" aria-hidden="true">→</span>`
@@ -10337,8 +10309,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     mixTransitionEdit = null;
     mixTransitionWaveState = null;
     mixCueDrag = null;
-    mixOverviewDrag = null;
-    mixOverviewState = null;
+    mixCustomDrag = null;
+    mixTransitionFocus = 'out';
+    mixTransitionVolumeHover = null;
+    if (el.mixTransitionVolumeMenu) el.mixTransitionVolumeMenu.classList.add('hidden');
+    if (el.mixTransitionVolumeTrigger) el.mixTransitionVolumeTrigger.setAttribute('aria-expanded', 'false');
     if (el.mixTransitionModal) closeModal(el.mixTransitionModal);
   }
 
@@ -10440,6 +10415,42 @@ document.addEventListener('DOMContentLoaded', async () => {
     return plan;
   }
 
+  function mixStopPlayhead() {
+    if (mixPreviewState.playheadRaf) {
+      cancelAnimationFrame(mixPreviewState.playheadRaf);
+      mixPreviewState.playheadRaf = 0;
+    }
+    if (el.mixTransitionPlayhead) el.mixTransitionPlayhead.classList.add('hidden');
+  }
+
+  function mixStartPlayhead(controller) {
+    if (!el.mixTransitionPlayhead || !mixTransitionWaveState) {
+      mixStopPlayhead();
+      return;
+    }
+    const view = mixTransitionWaveState.view;
+    const padX = mixTransitionWaveState.padX;
+    const usable = mixTransitionWaveState.usable;
+    const duration = Math.max(0.05, Number(mixPreviewState.duration) || 0);
+    const playhead = el.mixTransitionPlayhead;
+    playhead.classList.remove('hidden');
+    const tick = () => {
+      if (mixPreviewState.controller !== controller) { mixStopPlayhead(); return; }
+      const elapsed = controller.position ? controller.position() : 0;
+      const progress = Math.max(0, Math.min(1, elapsed / duration));
+      const rel = progress * view.tail;
+      const x = padX + ((rel - view.window.start) / Math.max(0.001, view.window.duration)) * usable;
+      playhead.style.left = `${Math.max(0, Math.min(usable + padX * 2, x))}px`;
+      if (progress >= 1) {
+        mixPreviewState.playheadRaf = 0;
+        playhead.classList.add('hidden');
+        return;
+      }
+      mixPreviewState.playheadRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
   function restoreMixPreviewKeepRunning() {
     if (mixPreviewState.prevKeepRunning !== undefined) {
       audioEngine.keepRunning = mixPreviewState.prevKeepRunning || undefined;
@@ -10452,6 +10463,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const wasPlaying = mixPreviewState.wasPlaying;
     mixPreviewState.controller = null;
     mixPreviewState.wasPlaying = false;
+    mixStopPlayhead();
     restoreMixPreviewKeepRunning();
     setMixPreviewButton(false, false);
     if (wasPlaying && state.currentTrack) {
@@ -10469,6 +10481,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (controller) {
       try { controller.stop(); } catch (e) {}
     }
+    mixStopPlayhead();
     restoreMixPreviewKeepRunning();
     setMixPreviewButton(false, false);
     if (wasPlaying && state.currentTrack) {
@@ -10512,7 +10525,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       mixPreviewState.controller = controller;
       mixPreviewState.loading = false;
+      mixPreviewState.duration = Math.max(0.05, Number(plan.wallDuration || plan.duration) || 0);
       setMixPreviewButton(true, false);
+      mixStartPlayhead(controller);
       controller.done.then(() => finishMixPreview(controller));
     } catch (err) {
       if (token !== mixPreviewState.token) return;
@@ -10565,59 +10580,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (el.mixTransitionModal) {
     el.mixTransitionModal.addEventListener('click', (e) => { if (e.target === el.mixTransitionModal) closeMixTransitionEditor(); });
   }
-  if (el.mixTransitionPresets) {
-    el.mixTransitionPresets.addEventListener('click', (e) => {
-      const chip = e.target.closest('[data-preset]');
-      if (chip) mixSetPreset(chip.dataset.preset);
+  mixBuildVolumeMenu();
+  if (el.mixTransitionVolumeTrigger) {
+    el.mixTransitionVolumeTrigger.addEventListener('click', (e) => {
+      e.stopPropagation();
+      mixToggleVolumeMenu();
     });
   }
-
-  const mixAdvancedChanged = () => {
-    if (!mixTransitionEdit) return;
-    mixMarkCustom();
-    // Sliders are the custom mode: mirror that in the row's select without losing the value.
-    const eqValues = [el.mixTrOutLow, el.mixTrOutMid, el.mixTrOutHigh, el.mixTrInLow, el.mixTrInMid, el.mixTrInHigh]
-      .map((node) => parseInt(node && node.value, 10) || 0);
-    if (el.mixTransitionEqMode && el.mixTransitionEqMode.value === 'auto' && eqValues.some((v) => v > 0)) {
-      el.mixTransitionEqMode.value = 'custom';
+  if (el.mixTransitionVolumeMenu) {
+    el.mixTransitionVolumeMenu.addEventListener('click', (e) => e.stopPropagation());
+  }
+  document.addEventListener('click', () => mixToggleVolumeMenu(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && el.mixTransitionVolumeMenu && !el.mixTransitionVolumeMenu.classList.contains('hidden')) {
+      mixToggleVolumeMenu(false);
     }
-    const filterValue = parseInt(el.mixTrFilter && el.mixTrFilter.value, 10) || 0;
-    if (el.mixTransitionFilterMode && el.mixTransitionFilterMode.value === 'auto' && filterValue > 0) {
-      el.mixTransitionFilterMode.value = 'sweep';
-    }
-    updateMixTransitionLabels();
-    mixSyncSummaries(readMixTransitionControls());
-    scheduleMixTransitionRender();
-    stopMixPreview();
-  };
-
-  const mixModeChanged = () => {
-    if (!mixTransitionEdit) return;
-    const eqMode = el.mixTransitionEqMode ? el.mixTransitionEqMode.value : 'auto';
-    if (eqMode === 'auto') {
-      [el.mixTrOutLow, el.mixTrOutMid, el.mixTrOutHigh, el.mixTrInLow, el.mixTrInMid, el.mixTrInHigh].forEach((node) => {
-        if (node) node.value = '0';
-      });
-    } else if (eqMode === 'bass-swap') {
-      if (el.mixTrOutLow && (parseInt(el.mixTrOutLow.value, 10) || 0) === 0) el.mixTrOutLow.value = '12';
-      if (el.mixTrInLow && (parseInt(el.mixTrInLow.value, 10) || 0) === 0) el.mixTrInLow.value = '12';
-    }
-    const filterMode = el.mixTransitionFilterMode ? el.mixTransitionFilterMode.value : 'auto';
-    if (el.mixTrFilter) {
-      if (filterMode === 'auto') el.mixTrFilter.value = '0';
-      else if (filterMode === 'sweep' && (parseInt(el.mixTrFilter.value, 10) || 0) === 0) el.mixTrFilter.value = '60';
-    }
-    mixAdvancedChanged();
-  };
-
-  [el.mixTransitionVolume, el.mixTransitionCurve].forEach((node) => {
-    if (node) node.addEventListener('change', mixAdvancedChanged);
-  });
-  [el.mixTransitionEqMode, el.mixTransitionFilterMode].forEach((node) => {
-    if (node) node.addEventListener('change', mixModeChanged);
-  });
-  [el.mixTrOutLow, el.mixTrOutMid, el.mixTrOutHigh, el.mixTrInLow, el.mixTrInMid, el.mixTrInHigh, el.mixTrFilter].forEach((node) => {
-    if (node) node.addEventListener('input', mixAdvancedChanged);
   });
   if (el.mixTransitionBars) {
     el.mixTransitionBars.addEventListener('change', () => {
@@ -10627,18 +10604,86 @@ document.addEventListener('DOMContentLoaded', async () => {
       stopMixPreview();
     });
   }
-  if (el.mixTransitionBpm) {
-    el.mixTransitionBpm.addEventListener('change', () => {
-      if (!mixTransitionEdit) return;
-      stopMixPreview();
-    });
-  }
   if (el.mixTransitionEnabled) {
     el.mixTransitionEnabled.addEventListener('change', () => {
       if (!mixTransitionEdit) return;
       stopMixPreview();
     });
   }
+
+  function mixMoveFocused(direction, fine = false) {
+    if (!mixTransitionEdit || !mixTransitionWaveState) return;
+    const view = mixTransitionWaveState.view;
+    const bars = view.settings && view.settings.bars ? view.settings.bars : 4;
+    const barSeconds = view.tail > 0
+      ? view.tail / bars
+      : (60 / (Number(view.from.analysis && view.from.analysis.bpm) || 120)) * 4;
+    const step = (fine ? barSeconds / 4 : barSeconds) * (direction < 0 ? -1 : 1);
+    if (mixTransitionFocus === 'out') {
+      const current = mixTransitionEdit.exit != null ? mixTransitionEdit.exit : view.plan.point;
+      const maxStart = Math.max(0.25, view.from.duration - view.tail);
+      mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(maxStart, current + step)) * 1000) / 1000;
+    } else {
+      const current = mixTransitionEdit.entry != null ? mixTransitionEdit.entry : (view.plan.entry || 0);
+      const maxStart = Math.max(0, view.to.duration - view.tail);
+      const next = mixClampEntry(mixTransitionEdit.toTrack, current + step, view.tail, view.to.duration);
+      mixTransitionEdit.entry = Math.round(Math.max(0, Math.min(maxStart, next)) * 1000) / 1000;
+    }
+    scheduleMixTransitionRender();
+    stopMixPreview();
+  }
+
+  function mixUpdateArrowState() {
+    if (!el.mixTransitionArrowPrev || !el.mixTransitionArrowNext) return;
+    const view = mixTransitionWaveState && mixTransitionWaveState.view;
+    if (!view) {
+      el.mixTransitionArrowPrev.disabled = true;
+      el.mixTransitionArrowNext.disabled = true;
+      return;
+    }
+    const out = mixTransitionFocus === 'out';
+    const current = out
+      ? (mixTransitionEdit && mixTransitionEdit.exit != null ? mixTransitionEdit.exit : view.plan.point)
+      : (mixTransitionEdit && mixTransitionEdit.entry != null ? mixTransitionEdit.entry : (view.plan.entry || 0));
+    const maxStart = out ? view.from.duration - view.tail : view.to.duration - view.tail;
+    const minStart = out ? 0.25 : 0;
+    el.mixTransitionArrowPrev.disabled = current <= minStart + 0.001;
+    el.mixTransitionArrowNext.disabled = current >= maxStart - 0.001;
+    const row = out ? T('outgoing') : T('incoming');
+    el.mixTransitionArrowPrev.title = Tm('Move the {0} window earlier', row);
+    el.mixTransitionArrowNext.title = Tm('Move the {0} window later', row);
+    el.mixTransitionArrowPrev.setAttribute('aria-label', el.mixTransitionArrowPrev.title);
+    el.mixTransitionArrowNext.setAttribute('aria-label', el.mixTransitionArrowNext.title);
+  }
+
+  function bindMixArrow(button, direction) {
+    if (!button) return;
+    let repeat = 0;
+    let movedAt = 0;
+    const stop = () => {
+      if (repeat) { clearInterval(repeat); repeat = 0; }
+    };
+    const step = () => {
+      if (button.disabled) { stop(); return; }
+      movedAt = Date.now();
+      mixMoveFocused(direction, false);
+    };
+    button.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      stop();
+      step();
+      repeat = setInterval(step, 180);
+    });
+    button.addEventListener('pointerup', stop);
+    button.addEventListener('pointercancel', stop);
+    button.addEventListener('pointerleave', stop);
+    button.addEventListener('click', (e) => {
+      if (Date.now() - movedAt < 300) { e.preventDefault(); return; }
+      step();
+    });
+  }
+  bindMixArrow(el.mixTransitionArrowPrev, -1);
+  bindMixArrow(el.mixTransitionArrowNext, 1);
 
   if (el.mixTransitionWave) {
     const canvas = el.mixTransitionWave;
@@ -10662,6 +10707,36 @@ document.addEventListener('DOMContentLoaded', async () => {
       const rect = canvas.getBoundingClientRect();
       const kind = (e.clientY - rect.top) < rect.height / 2 ? 'exit' : 'entry';
       const view = mixTransitionWaveState.view;
+      mixTransitionFocus = kind === 'exit' ? 'out' : 'in';
+      stopMixPreview();
+
+      if (view.settings && view.settings.volume === 'custom') {
+        const points = kind === 'exit'
+          ? view.plan.curves.out.volumePoints
+          : view.plan.curves.in.volumePoints;
+        const waveH = mixTransitionWaveState.waveH;
+        const px = e.clientX - rect.left;
+        const py = e.clientY - rect.top;
+        let best = -1;
+        let bestDistance = 14;
+        (points || []).forEach((point, index) => {
+          const x = mixTransitionWaveState.xFor(point.at * view.tail);
+          const y = mid + waveH - point.gain * waveH * 2;
+          const distance = Math.hypot(x - px, y - py);
+          if (distance < bestDistance) { bestDistance = distance; best = index; }
+        });
+        if (best >= 0) {
+          mixCustomDrag = { kind: kind === 'exit' ? 'out' : 'in', index: best };
+          if (!mixTransitionEdit.volumeCustom && window.CanaryMixCore) {
+            mixTransitionEdit.volumeCustom = window.CanaryMixCore.defaultVolumeCustom('overlap');
+          }
+          scheduleMixTransitionRender();
+          try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+          e.preventDefault();
+          return;
+        }
+      }
+
       const current = kind === 'exit'
         ? (mixTransitionEdit.exit != null ? mixTransitionEdit.exit : view.plan.point)
         : (mixTransitionEdit.entry != null ? mixTransitionEdit.entry : (view.plan.entry || 0));
@@ -10677,17 +10752,37 @@ document.addEventListener('DOMContentLoaded', async () => {
         maxStart: Math.max(0, trackDuration - selectionDuration),
         analysis: kind === 'exit' ? view.from.analysis : view.to.analysis
       };
+      scheduleMixTransitionRender();
       try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
       e.preventDefault();
     });
     canvas.addEventListener('pointermove', (e) => {
+      if (mixCustomDrag) {
+        e.preventDefault();
+        if (!mixTransitionEdit || !mixTransitionWaveState) return;
+        const rect = canvas.getBoundingClientRect();
+        const y = e.clientY - rect.top;
+        const state = mixTransitionWaveState;
+        const rowMid = mixCustomDrag.kind === 'out' ? state.outMid : state.inMid;
+        const gain = (rowMid + state.waveH - y) / Math.max(1, state.waveH * 2);
+        if (!mixTransitionEdit.volumeCustom && window.CanaryMixCore) {
+          mixTransitionEdit.volumeCustom = window.CanaryMixCore.defaultVolumeCustom('overlap');
+        }
+        if (mixTransitionEdit.volumeCustom && mixTransitionEdit.volumeCustom[mixCustomDrag.kind]) {
+          mixTransitionEdit.volumeCustom[mixCustomDrag.kind][mixCustomDrag.index] =
+            Math.round(Math.max(0, Math.min(1, gain)) * 1000) / 1000;
+          scheduleMixTransitionRender();
+        }
+        return;
+      }
       if (!mixCueDrag) return;
       e.preventDefault();
       setCue(mixCueDrag, e.clientX);
     });
     const endCueDrag = (e) => {
-      if (!mixCueDrag) return;
+      if (!mixCueDrag && !mixCustomDrag) return;
       mixCueDrag = null;
+      mixCustomDrag = null;
       try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
       stopMixPreview();
     };
@@ -10706,92 +10801,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
       e.stopPropagation();
-      const kind = e.shiftKey ? 'entry' : 'exit';
-      const view = mixTransitionWaveState.view;
-      const step = e.altKey ? 0.1 : 0.25;
-      const dir = e.key === 'ArrowRight' ? 1 : -1;
-      const current = kind === 'exit'
-        ? (mixTransitionEdit.exit != null ? mixTransitionEdit.exit : view.plan.point)
-        : (mixTransitionEdit.entry != null ? mixTransitionEdit.entry : (view.plan.entry || 0));
-      let next = current + dir * step;
-      const analysis = kind === 'exit' ? view.from.analysis : view.to.analysis;
-      if (analysis && window.CanaryMixCore) next = window.CanaryMixCore.nearestBeat(next, analysis, 'nearest');
-      const duration = kind === 'exit' ? view.from.duration : view.to.duration;
-      const selectionDuration = Math.max(0, view.tail || 0);
-      const maxStart = Math.max(0, duration - selectionDuration);
-      if (kind === 'exit') {
-        mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(Math.max(0.25, maxStart), next)) * 1000) / 1000;
-      } else {
-        const clamped = mixClampEntry(mixTransitionEdit.toTrack, next, selectionDuration, duration);
-        mixTransitionEdit.entry = Math.round(Math.max(0, Math.min(clamped, maxStart)) * 1000) / 1000;
-      }
-      scheduleMixTransitionRender();
-      stopMixPreview();
+      mixMoveFocused(e.key === 'ArrowRight' ? 1 : -1, e.shiftKey);
     });
   }
-
-  const attachMixOverviewDrag = (canvas, key, kind) => {
-    if (!canvas) return;
-    const setFromClientX = (drag, clientX) => {
-      if (!mixTransitionEdit) return;
-      let next = drag.startCue + (clientX - drag.startX) * drag.secondsPerPx;
-      if (drag.analysis && window.CanaryMixCore) next = window.CanaryMixCore.nearestBeat(next, drag.analysis, 'nearest');
-      next = Math.max(0, Math.min(drag.maxStart, next));
-      if (kind === 'exit') {
-        mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(Math.max(0.25, drag.maxStart), next)) * 1000) / 1000;
-      } else {
-        const clamped = mixClampEntry(mixTransitionEdit.toTrack, next, drag.selectionDuration, drag.trackDuration);
-        mixTransitionEdit.entry = Math.round(Math.max(0, Math.min(clamped, drag.maxStart)) * 1000) / 1000;
-      }
-      scheduleMixTransitionRender();
-    };
-
-    canvas.addEventListener('pointerdown', (e) => {
-      if (!mixTransitionEdit || !mixOverviewState || !mixOverviewState[key]) return;
-      try { canvas.focus(); } catch (_) {}
-      const state = mixOverviewState[key];
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width) return;
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const clicked = ratio * state.duration;
-      const inside = clicked >= state.selection.start - 0.01 && clicked <= state.selection.end + 0.01;
-      const maxStart = Math.max(0, state.duration - state.selectionDuration);
-      let startCue = inside ? state.selection.start : Math.max(0, Math.min(maxStart, clicked));
-      if (!inside) {
-        if (kind === 'exit') mixTransitionEdit.exit = Math.round(Math.max(0.25, Math.min(Math.max(0.25, maxStart), startCue)) * 1000) / 1000;
-        else mixTransitionEdit.entry = Math.round(mixClampEntry(mixTransitionEdit.toTrack, startCue, state.selectionDuration, state.duration) * 1000) / 1000;
-        startCue = kind === 'exit' ? mixTransitionEdit.exit : mixTransitionEdit.entry;
-        scheduleMixTransitionRender();
-      }
-      mixOverviewDrag = {
-        startX: e.clientX,
-        startCue,
-        secondsPerPx: state.duration / Math.max(1, rect.width),
-        maxStart,
-        selectionDuration: state.selectionDuration,
-        trackDuration: state.duration,
-        analysis: state.analysis
-      };
-      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
-      e.preventDefault();
-    });
-    canvas.addEventListener('pointermove', (e) => {
-      if (!mixOverviewDrag) return;
-      e.preventDefault();
-      setFromClientX(mixOverviewDrag, e.clientX);
-    });
-    const endDrag = (e) => {
-      if (!mixOverviewDrag) return;
-      mixOverviewDrag = null;
-      try { canvas.releasePointerCapture(e.pointerId); } catch (_) {}
-      stopMixPreview();
-    };
-    canvas.addEventListener('pointerup', endDrag);
-    canvas.addEventListener('pointercancel', endDrag);
-  };
-
-  attachMixOverviewDrag(el.mixTransitionOutOverview, 'out', 'exit');
-  attachMixOverviewDrag(el.mixTransitionInOverview, 'in', 'entry');
 
   function renderTracks(container, tracks, context = 'search') {
     if (!container) return;

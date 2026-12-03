@@ -138,11 +138,11 @@ test('custom presets keep a base shape and mode changes are normalized', () => {
   });
   assert.strictEqual(cfg.preset, 'custom');
   assert.strictEqual(cfg.basePreset, 'rise');
-  assert.strictEqual(cfg.volume, 'cut');
+  assert.strictEqual(cfg.volume, 'center-cut');
   assert.strictEqual(cfg.eqMode, 'bass-swap');
   assert.strictEqual(cfg.filterMode, 'off');
-  assert.strictEqual(T.describe(cfg), 'Custom · Cut · 4 bars');
-  assert.strictEqual(T.describeVolume(T.makeDefault({ volume: 'cut', bars: 8 })), 'Cut · 8 bars');
+  assert.strictEqual(T.describe(cfg), 'Custom · Center cut · 4 bars');
+  assert.strictEqual(T.describeVolume(T.makeDefault({ volume: 'center-cut', bars: 8 })), 'Center cut · 8 bars');
   assert.strictEqual(T.describeVolume(T.makeDefault({ bars: 2 })), 'Overlap · 2 bars');
   const legacy = T.makeDefault({ preset: 'fade', eq: { outLow: 4 }, filter: 10 });
   assert.strictEqual(legacy.eqMode, 'custom');

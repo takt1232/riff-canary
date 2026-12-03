@@ -7,8 +7,9 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  const VERSION = 1;
+  const VERSION = 2;
   const DEFAULT_BARS = 160;
+  const WAVE_BANDS = 64;
   const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
 
   // Krumhansl-Kessler key profiles
@@ -393,6 +394,47 @@
     return out;
   }
 
+  // Low/mid/high peaks for the colored waveform. The analysis is mono 11 kHz, so a light time-domain
+  // band split is enough for the UI and keeps the stored data small.
+  function waveformBands(samples, sampleRate, bars = WAVE_BANDS) {
+    const count = Math.max(1, bars | 0);
+    const out = {
+      low: new Array(count).fill(0.12),
+      mid: new Array(count).fill(0.12),
+      high: new Array(count).fill(0.12)
+    };
+    if (!samples || !samples.length || !(sampleRate > 0)) return out;
+    const block = Math.max(1, Math.floor(samples.length / count));
+    const dt = 1 / sampleRate;
+    const alphaLow = 1 - Math.exp(-2 * Math.PI * 200 * dt);
+    const alphaMid = 1 - Math.exp(-2 * Math.PI * 2000 * dt);
+    let lowState = 0;
+    let midState = 0;
+    const peaks = { low: new Float32Array(count), mid: new Float32Array(count), high: new Float32Array(count) };
+    let maxAll = 1e-6;
+    for (let i = 0; i < samples.length; i++) {
+      const x = samples[i] || 0;
+      lowState += alphaLow * (x - lowState);
+      midState += alphaMid * (x - midState);
+      const low = Math.abs(lowState);
+      const mid = Math.abs(midState - lowState);
+      const high = Math.abs(x - midState);
+      const slot = Math.min(count - 1, Math.floor(i / block));
+      if (low > peaks.low[slot]) peaks.low[slot] = low;
+      if (mid > peaks.mid[slot]) peaks.mid[slot] = mid;
+      if (high > peaks.high[slot]) peaks.high[slot] = high;
+      if (low > maxAll) maxAll = low;
+      if (mid > maxAll) maxAll = mid;
+      if (high > maxAll) maxAll = high;
+    }
+    for (let i = 0; i < count; i++) {
+      out.low[i] = round(Math.max(0.12, Math.min(1, peaks.low[i] / maxAll)), 3);
+      out.mid[i] = round(Math.max(0.12, Math.min(1, peaks.mid[i] / maxAll)), 3);
+      out.high[i] = round(Math.max(0.12, Math.min(1, peaks.high[i] / maxAll)), 3);
+    }
+    return out;
+  }
+
   function sectionEnergy(samples, sampleRate) {
     const windowSec = 0.5;
     const windowSize = Math.max(1, Math.round(sampleRate * windowSec));
@@ -440,7 +482,8 @@
     if (duration < 8) {
       return {
         ...fallback('too-short', duration),
-        peaks: waveformPeaks(samples, options.bars || DEFAULT_BARS)
+        peaks: waveformPeaks(samples, options.bars || DEFAULT_BARS),
+        bands: waveformBands(samples, sampleRate, options.bands || WAVE_BANDS)
       };
     }
 
@@ -460,6 +503,7 @@
       camelot: key.camelot,
       keyConfidence: key.confidence,
       peaks: waveformPeaks(samples, options.bars || DEFAULT_BARS),
+      bands: waveformBands(samples, sampleRate, options.bands || WAVE_BANDS),
       introEnd: sections.introEnd,
       outroStart: sections.outroStart,
       analyzedAt: Date.now()
@@ -471,6 +515,7 @@
     analyzeSamples,
     fallback,
     waveformPeaks,
+    waveformBands,
     detectTempo,
     detectKey,
     camelotFor,

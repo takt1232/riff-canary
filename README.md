@@ -15,7 +15,7 @@ Canary is a fork of [Muriel](https://github.com/cloverscripts/riff-muriel), whic
 - **Local library** — reads tags and album art, folders and playlists, original files stay untouched
 - **Lyrics** — online synced lyrics, LRC files, manual timing, fullscreen karaoke
 - **Audio** — EQ, presets, real-time speed, reverb, and a small editor for trimming and exporting clips
-- **Canary Mix** — prepare a playlist once (tempo, key, beat grid, waveform and an optional local audio cache), then give every adjacent song pair its own volume transition: movable outgoing and incoming windows, 2/4/8/16 bars, overlap/cut curves, draggable cues and a preview. EQ, filtering and beatmatching are staged for later
+- **Canary Mix** — prepare a playlist once (tempo, key, beat grid, colored low/mid/high waveform and an optional local audio cache), then give every adjacent song pair its own volume transition: movable outgoing and incoming windows, 2/4/8/16 bars, volume curve presets (Overlap, Crossfade, cuts and more), editable Custom curves, draggable cues, arrow stepping and a playhead preview. EQ, filtering and beatmatching are staged for later
 - **Compact layout** — slim navigation rail, slide-over drawer for now playing, lyrics and the queue
 - **Custom background** — image, GIF or video, with optional glass blur on the interface; pauses while Canary is hidden
 - **Performance settings** — lightweight thumbnails, blur on/off, visualizer frame-rate cap, memory trimming in the background, hardware acceleration toggle
